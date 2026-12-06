@@ -33,7 +33,7 @@ Go to the GitHub Releases page and download the latest version.
 
 **Windows x64**
 
-1. Download `RY_MangaReader2.0.0.zip`.
+1. Download `RY_MangaReader-2.0.0-Windows-x64.zip`.
 2. Extract the ZIP archive.
 3. Run `RY_MangaReader.exe`.
 
