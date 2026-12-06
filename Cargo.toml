@@ -15,7 +15,7 @@ eframe = "0.29"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp", "ico"] }
 hayro = "0.9"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
-rfd = "0.15"
+rfd = "0.18"
 encoding_rs = "0.8"
 egui-video = "0.9"
 # 靜態連結 FFmpeg：連結 vcpkg 的 x64-windows-static-md 靜態函式庫，不再需要 av*.dll
