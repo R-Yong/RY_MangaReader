@@ -1,0 +1,6662 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use eframe::egui;
+use ffmpeg_the_third as ffmpeg;
+use std::cmp::Ordering;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::hash::{Hash, Hasher};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod reader_layout;
+
+const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp"];
+const VIDEO_EXTS: &[&str] = &[
+    "webm", "flv", "mpg", "mpeg", "mkv", "avi", "wmv", "rmvb", "mp4", "mov",
+];
+const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "rar", "cbr", "7z", "cb7"];
+const PDF_MAX_PAGES: usize = 20_000;
+/// 超過這個邊長的圖片會先縮小再上傳到 GPU（避免超出貼圖上限）
+const MAX_TEXTURE_SIDE: u32 = 4096;
+/// 目前頁面前後各保留幾頁的貼圖快取
+const CACHE_RADIUS: usize = 3;
+/// 頁面貼圖的記憶體預算（位元組）。超過時從離目前頁面最遠的開始丟，避免一堆大圖 / 大型動畫把記憶體吃光
+const MAX_CACHE_BYTES: usize = 768 << 20;
+/// 縮圖等待佇列最多放幾個工作（只留最新要求的，也就是畫面上現在看得到的）
+const THUMB_QUEUE_MAX: usize = 400;
+/// GIF 動畫最多解出幾個畫格 / 總像素（避免超大動畫吃光記憶體，超過就只取前面一段）
+const MAX_ANIM_FRAMES: usize = 300;
+const MAX_ANIM_PIXELS: u64 = 64_000_000;
+/// 縮圖產生時的最大邊長
+const THUMB_GEN_SIDE: u32 = 256;
+/// 縮圖快取上限（超過時只保留畫面上看得到的）
+const THUMB_CACHE_MAX: usize = 300;
+/// 縮圖磁碟快取最多 3 GiB。
+const THUMB_DISK_CACHE_LIMIT: u64 = 3 * 1024 * 1024 * 1024;
+const THUMB_CACHE_MAGIC: &[u8; 8] = b"RYTHMB01";
+const THUMB_CACHE_HEADER_BYTES: u64 = 16;
+const THUMB_CACHE_MAX_FILE_BYTES: u64 =
+    THUMB_CACHE_HEADER_BYTES + (THUMB_GEN_SIDE as u64 * THUMB_GEN_SIDE as u64 * 4);
+/// 限制同時解碼數，避免多張高解析度頁面同時解碼造成記憶體尖峰。
+const THUMB_WORKERS: usize = 2;
+const PAGE_DECODE_WORKERS: usize = 2;
+/// 安全上限：避免惡意或損毀的壓縮檔 / 圖片耗盡記憶體或硬碟
+const MAX_ENTRY_BYTES: u64 = 256 << 20; // 單一圖片檔（壓縮檔內解壓縮後）最多 256 MiB
+const MAX_EXTRACT_TOTAL: u64 = 4 << 30; // 一個 RAR / 7z 的總解壓資料量最多 4 GiB
+const MAX_EXTRACT_FILES: usize = 20_000; // 一個壓縮檔最多收幾張圖片
+const MAX_ARCHIVE_ENTRIES: usize = 50_000; // 避免異常中央目錄 / 項目數造成大量記憶體與掃描時間
+/// 限制 7z 標頭與字典的解碼記憶體；解壓資料仍另由單檔／總量上限限制。
+const MAX_7Z_MEMORY_KB: usize = 512 * 1024;
+const MAX_DECODE_SIDE: u32 = 20_000; // 解碼時圖片單邊最大像素
+const MAX_DECODE_PIXELS: u64 = 80_000_000; // 解碼時圖片總像素上限（約 8000 萬像素）
+const MAX_DECODE_ALLOC: u64 = 384 << 20; // 解碼時記憶體配置上限
+
+/// 左側檔案清單的搜尋框的識別碼（用來判斷使用者是否正在打字）
+const SEARCH_BOX_ID: &str = "ry_search_box";
+/// 「播放設定」視窗裡間隔秒數輸入框的識別碼
+const INTERVAL_BOX_ID: &str = "ry_interval_box";
+
+/// 搜尋框 / 間隔輸入框有焦點（正在打字）時，只有這些按鍵還能當快速鍵；
+/// 其餘按鍵（字母、數字、空白、Backspace、←/→、Home/End、Esc…）都留給文字輸入，
+/// 否則在搜尋框打字會同時觸發翻頁、切換雙頁、關閉檔案等動作。
+fn shortcut_allowed_while_typing(k: egui::Key) -> bool {
+    matches!(
+        k,
+        egui::Key::Enter
+            | egui::Key::ArrowUp
+            | egui::Key::ArrowDown
+            | egui::Key::PageUp
+            | egui::Key::PageDown
+            | egui::Key::F5
+            | egui::Key::F11
+    )
+}
+
+// ───────────────────────── 小工具 ─────────────────────────
+
+/// [video-safety] 診斷用：讀出影片的容器、影格率、時間基準與長度（影片播放時按 I 顯示）
+fn probe_video_info(path: &Path) -> Option<String> {
+    ffmpeg::init().ok()?;
+    let input = ffmpeg::format::input(&path).ok()?;
+    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+    let avg = stream.avg_frame_rate();
+    let real = stream.rate();
+    let tb = stream.time_base();
+    let seconds = input.duration() as f64 / 1_000_000.0;
+    Some(format!(
+        "容器={}，avg_fps={}/{}，r_fps={}/{}，time_base={}/{}，長度={:.1}秒",
+        input.format().name(),
+        avg.numerator(),
+        avg.denominator(),
+        real.numerator(),
+        real.denominator(),
+        tb.numerator(),
+        tb.denominator(),
+        seconds
+    ))
+}
+
+fn is_image_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// 自然排序：page2 < page10（不分大小寫；比較時不配置記憶體，排序大量檔案時比較快）
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let si = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let sj = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let ta = a[si..i].trim_start_matches('0');
+            let tb = b[sj..j].trim_start_matches('0');
+            let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let (Some(ca), Some(cb)) = (a[i..].chars().next(), b[j..].chars().next()) else {
+                break;
+            };
+            let la = ca.to_lowercase().next().unwrap_or(ca);
+            let lb = cb.to_lowercase().next().unwrap_or(cb);
+            if la != lb {
+                return la.cmp(&lb);
+            }
+            i += ca.len_utf8();
+            j += cb.len_utf8();
+        }
+    }
+    (ab.len() - i).cmp(&(bb.len() - j))
+}
+
+/// ZIP 內的檔名：優先當 UTF-8，不行就當 Shift-JIS（日本漫畫常見）
+fn decode_name(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::SHIFT_JIS.decode(raw);
+            text.into_owned()
+        }
+    }
+}
+
+/// 讀取檔案，但不超過指定上限。
+fn read_file_limited_to(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let f = File::open(path).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    f.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err("檔案太大，已略過".to_string());
+    }
+    Ok(buf)
+}
+
+/// 圖片及一般項目的讀取上限。
+fn read_file_limited(path: &Path) -> Result<Vec<u8>, String> {
+    read_file_limited_to(path, MAX_ENTRY_BYTES)
+}
+
+const MAX_PDF_BYTES: u64 = 512 << 20; // 單一 PDF 最多 512 MiB
+
+/// 不保留解壓內容，只有限額地消耗資料流，避免壓縮檔以非圖片檔案消耗無限 CPU。
+fn discard_stream_limited<R: Read + ?Sized>(
+    reader: &mut R,
+    total: &mut u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let mut buffer = [0u8; 64 * 1024];
+    let start_total = *total;
+    loop {
+        if cancel.is_some_and(|flag| flag.load(SeqCst)) {
+            return Err("已取消".to_string());
+        }
+        let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Ok(());
+        }
+        *total = (*total)
+            .checked_add(read as u64)
+            .filter(|n| *n <= MAX_EXTRACT_TOTAL)
+            .ok_or_else(|| "壓縮檔解壓縮總量超過安全上限，已停止".to_string())?;
+        if *total - start_total > MAX_ENTRY_BYTES {
+            return Err("壓縮檔的單一項目超過安全上限，已停止".to_string());
+        }
+    }
+}
+
+/// 自動判斷格式（JPG / PNG / GIF / BMP / WebP）並解碼，同時限制圖片尺寸與記憶體用量
+fn decode_dynamic(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    // 先只讀圖片檔頭取得尺寸，太大的圖片不進入解碼
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    if (w as u64) * (h as u64) > MAX_DECODE_PIXELS {
+        return Err(format!("圖片尺寸過大（{w}×{h}），已略過"));
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_SIDE);
+    limits.max_image_height = Some(MAX_DECODE_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits);
+    reader.decode().map_err(|e| e.to_string())
+}
+
+/// 解碼一頁；萬一解碼器遇到損毀的檔案而 panic，只當成這一頁讀取失敗，不讓整個程式當掉
+fn safe_decode_page(bytes: &[u8]) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+    std::panic::catch_unwind(|| decode_page(bytes))
+        .unwrap_or_else(|_| Err("圖片檔案損毀，解碼時發生錯誤".to_string()))
+}
+
+fn decode_image(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let img = decode_dynamic(bytes)?;
+    let img = if img.width() > MAX_TEXTURE_SIDE || img.height() > MAX_TEXTURE_SIDE {
+        img.resize(
+            MAX_TEXTURE_SIDE,
+            MAX_TEXTURE_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    let rgba = img.into_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rgba.as_raw(),
+    ))
+}
+
+/// 解出一頁的所有畫格：一般圖片只有一格；多畫格的 GIF 會回傳整段動畫
+fn decode_page(bytes: &[u8]) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+    if bytes.starts_with(b"GIF8") {
+        if let Some(frames) = decode_gif_frames(bytes) {
+            return Ok(frames);
+        }
+    }
+    if bytes.get(8..12) == Some(b"WEBP") {
+        if let Some(frames) = decode_webp_frames(bytes) {
+            return Ok(frames);
+        }
+    }
+    Ok(vec![(decode_image(bytes)?, Duration::ZERO)])
+}
+
+/// 多畫格 GIF → 每個畫格的圖片與停留時間；單畫格或解不開時回傳 None（改走一般路徑）
+fn decode_gif_frames(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, Duration)>> {
+    use image::{AnimationDecoder, ImageDecoder};
+    // 解碼器會依 GIF 檔頭宣告的畫布大小配置記憶體，所以先檢查，太大就不走動畫路徑
+    if bytes.len() < 10 {
+        return None;
+    }
+    let gw = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+    let gh = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+    if gw == 0 || gh == 0 || gw > MAX_TEXTURE_SIDE || gh > MAX_TEXTURE_SIDE {
+        return None;
+    }
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_TEXTURE_SIDE);
+    limits.max_image_height = Some(MAX_TEXTURE_SIDE);
+    limits.max_alloc = Some(MAX_ANIM_PIXELS.saturating_mul(4));
+    decoder.set_limits(limits).ok()?;
+    let canvas_pixels = u64::from(gw) * u64::from(gh);
+    let max_frames = (MAX_ANIM_PIXELS / canvas_pixels)
+        .min(MAX_ANIM_FRAMES as u64) as usize;
+    let mut out: Vec<(egui::ColorImage, Duration)> = Vec::new();
+    let mut pixels: u64 = 0;
+    for frame in decoder.into_frames().take(max_frames) {
+        let Ok(frame) = frame else { break };
+        let (num, den) = frame.delay().numer_denom_ms();
+        let mut ms = if den == 0 {
+            100.0
+        } else {
+            num as f64 / den as f64
+        };
+        if ms <= 10.0 {
+            ms = 100.0; // 和瀏覽器一樣，把過短的停留時間當成 100ms
+        }
+        let buf = frame.into_buffer();
+        let (w, h) = buf.dimensions();
+        if w > MAX_TEXTURE_SIDE || h > MAX_TEXTURE_SIDE {
+            return None;
+        }
+        let frame_pixels = w as u64 * h as u64;
+        if pixels.saturating_add(frame_pixels) > MAX_ANIM_PIXELS {
+            break;
+        }
+        pixels += frame_pixels;
+        out.push((
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], buf.as_raw()),
+            Duration::from_secs_f64(ms / 1000.0),
+        ));
+        if out.len() >= MAX_ANIM_FRAMES || pixels >= MAX_ANIM_PIXELS {
+            break;
+        }
+    }
+    if out.len() > 1 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// 多畫格 WebP → 每個畫格的圖片與停留時間；單畫格或無法安全解碼時改走靜態圖片路徑。
+fn decode_webp_frames(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, Duration)>> {
+    use image::{AnimationDecoder, ImageDecoder};
+
+    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    if !decoder.has_animation() {
+        return None;
+    }
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w > MAX_TEXTURE_SIDE || h > MAX_TEXTURE_SIDE {
+        return None;
+    }
+    let canvas_pixels = u64::from(w) * u64::from(h);
+    let max_frames = (MAX_ANIM_PIXELS / canvas_pixels)
+        .min(MAX_ANIM_FRAMES as u64) as usize;
+
+    let mut out = Vec::new();
+    let mut pixels = 0_u64;
+    for frame in decoder.into_frames().take(max_frames) {
+        let frame = frame.ok()?;
+        let (num, den) = frame.delay().numer_denom_ms();
+        let ms = if den == 0 || num == 0 {
+            100
+        } else {
+            (num / den).max(11)
+        };
+        let buffer = frame.into_buffer();
+        let (fw, fh) = buffer.dimensions();
+        if fw == 0 || fh == 0 || fw > MAX_TEXTURE_SIDE || fh > MAX_TEXTURE_SIDE {
+            return None;
+        }
+        let frame_pixels = fw as u64 * fh as u64;
+        if pixels.saturating_add(frame_pixels) > MAX_ANIM_PIXELS {
+            break;
+        }
+        pixels += frame_pixels;
+        out.push((
+            egui::ColorImage::from_rgba_unmultiplied([fw as usize, fh as usize], buffer.as_raw()),
+            Duration::from_millis(ms as u64),
+        ));
+        if out.len() >= MAX_ANIM_FRAMES || pixels >= MAX_ANIM_PIXELS {
+            break;
+        }
+    }
+    (out.len() > 1).then_some(out)
+}
+
+/// 一頁的內容：一般圖片只有 1 個畫格，GIF 動畫有多個
+struct PageImage {
+    frames: Vec<(egui::TextureHandle, Duration)>,
+    duration: Duration,
+    /// 所有畫格的貼圖約佔多少記憶體（寬 × 高 × 4）
+    bytes: usize,
+}
+
+impl PageImage {
+    fn size(&self) -> egui::Vec2 {
+        self.frames[0].0.size_vec2()
+    }
+
+    /// 播放了 elapsed 這麼久之後該顯示哪一格，以及距離下一格還有多久（靜態圖回傳 None）
+    fn frame_at(
+        &self,
+        elapsed: Duration,
+        loop_animation: bool,
+    ) -> (&egui::TextureHandle, Option<Duration>) {
+        if self.frames.len() <= 1 {
+            return (&self.frames[0].0, None);
+        }
+        let total_ms = self.duration.as_millis().max(1);
+        let elapsed_ms = elapsed.as_millis();
+        if !loop_animation && elapsed_ms >= total_ms {
+            return (&self.frames.last().unwrap().0, None);
+        }
+        let mut pos = if loop_animation {
+            elapsed_ms % total_ms
+        } else {
+            elapsed_ms
+        };
+        for (tex, d) in &self.frames {
+            let dm = d.as_millis();
+            if pos < dm {
+                return (tex, Some(Duration::from_millis((dm - pos) as u64)));
+            }
+            pos -= dm;
+        }
+        (&self.frames[0].0, Some(Duration::from_millis(50)))
+    }
+
+    fn animation_duration(&self) -> Option<Duration> {
+        (self.frames.len() > 1).then_some(self.duration)
+    }
+}
+
+/// 頁面的載入狀態：解碼在背景執行緒做，翻頁時不會卡住畫面
+enum Slot {
+    Pending,
+    Ready(PageImage),
+    Failed(String),
+}
+
+/// 頁面內容的來源。讀檔 / 解壓縮一律交給背景執行緒，主執行緒（畫面）不碰磁碟，翻頁才不會卡
+enum PageSource {
+    File(PathBuf),
+    ZipEntry {
+        path: PathBuf,
+        index: usize,
+    },
+    PdfPage {
+        pdf: Arc<hayro::hayro_syntax::Pdf>,
+        index: usize,
+    },
+}
+
+struct PageJob {
+    gen: u64,
+    index: usize,
+    source: PageSource,
+}
+
+struct PageResult {
+    gen: u64,
+    index: usize,
+    frames: Result<Vec<(egui::ColorImage, Duration)>, String>,
+}
+
+/// 從 ZIP 讀出一個檔案，同時限制實際讀取量
+fn read_zip_file(archive: &mut zip::ZipArchive<File>, idx: usize) -> Result<Vec<u8>, String> {
+    let mut f = archive.by_index(idx).map_err(|e| e.to_string())?;
+    let cap = f.size().min(64 << 20) as usize;
+    let mut buf = Vec::with_capacity(cap);
+    // 檔頭宣告的大小可能是假的，實際讀取時也要設上限（防 zip bomb）
+    (&mut f)
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_ENTRY_BYTES {
+        return Err("這個檔案解壓縮後太大，已略過".to_string());
+    }
+    Ok(buf)
+}
+
+/// 背景執行緒用：每次自己開一個 ZIP 把手（不和畫面共用，也不長期占著檔案，關書後不會鎖住壓縮檔）
+fn load_page_bytes(source: PageSource) -> Result<Vec<u8>, String> {
+    match source {
+        PageSource::File(path) => read_file_limited(&path),
+        PageSource::ZipEntry { path, index } => {
+            let file = File::open(&path).map_err(|e| e.to_string())?;
+            let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+            read_zip_file(&mut archive, index)
+        }
+        PageSource::PdfPage { .. } => Err("內部錯誤：PDF 頁面需直接繪製".to_string()),
+    }
+}
+
+fn render_pdf_page(
+    pdf: &hayro::hayro_syntax::Pdf,
+    index: usize,
+    render_side_limit: u32,
+) -> Result<egui::ColorImage, String> {
+    let page = pdf
+        .pages()
+        .get(index)
+        .ok_or_else(|| "PDF 頁碼超出範圍".to_string())?;
+    let (w, h) = page.render_dimensions();
+    let max_side = w.max(h).max(1.0);
+    let scale = (render_side_limit as f32 / max_side).min(2.0);
+    let settings = hayro::PixmapSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+    };
+    let rendered = hayro::render(
+        page,
+        &hayro::RenderCache::new(),
+        &hayro::hayro_interpret::InterpreterSettings::default(),
+        &hayro::RenderSettings::default(),
+        &settings,
+    );
+    let size = [rendered.width() as usize, rendered.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rendered.data_as_u8_slice(),
+    ))
+}
+
+fn load_page_frames(source: PageSource) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+    match source {
+        PageSource::PdfPage { pdf, index } => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render_pdf_page(&pdf, index, MAX_TEXTURE_SIDE)
+            }))
+            .unwrap_or_else(|_| Err("PDF 頁面損毀，繪製時發生錯誤".to_string()))
+            .map(|image| vec![(image, Duration::ZERO)])
+        }
+        other => {
+            let bytes = load_page_bytes(other)?;
+            safe_decode_page(&bytes)
+        }
+    }
+}
+
+fn spawn_page_workers(
+    ctx: egui::Context,
+    gen: Arc<AtomicU64>,
+    view_page: Arc<AtomicUsize>,
+) -> (Sender<PageJob>, Receiver<PageResult>) {
+    let (job_tx, job_rx) = mpsc::channel::<PageJob>();
+    let (res_tx, res_rx) = mpsc::channel::<PageResult>();
+    let job_rx = Arc::new(Mutex::new(job_rx));
+    for _ in 0..PAGE_DECODE_WORKERS {
+        let job_rx = job_rx.clone();
+        let res_tx = res_tx.clone();
+        let ctx = ctx.clone();
+        let gen = gen.clone();
+        let view_page = view_page.clone();
+        std::thread::spawn(move || loop {
+            let job = {
+                let guard = match job_rx.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                match guard.recv() {
+                    Ok(j) => j,
+                    Err(_) => return,
+                }
+            };
+            if job.gen != gen.load(SeqCst) {
+                continue; // 已經換書了
+            }
+            if job.index.abs_diff(view_page.load(SeqCst)) > CACHE_RADIUS + 2 {
+                continue; // 使用者已經翻得很遠，這頁不用解了
+            }
+            let frames = load_page_frames(job.source);
+            let sent = res_tx.send(PageResult {
+                gen: job.gen,
+                index: job.index,
+                frames,
+            });
+            if sent.is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        });
+    }
+    (job_tx, res_rx)
+}
+
+/// 檔名裡的控制字元，以及會改變文字顯示方向的 Unicode 字元，
+/// 可以把「evil\u{202E}gpj.exe」這類檔名偽裝成別的樣子，所以顯示時一律濾掉
+fn is_unsafe_display_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}')
+        || ('\u{202A}'..='\u{202E}').contains(&c)
+        || ('\u{2066}'..='\u{2069}').contains(&c)
+}
+
+fn display_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !is_unsafe_display_char(*c))
+        .collect()
+}
+
+fn format_size(b: u64) -> String {
+    if b >= 1 << 20 {
+        format!("{:.1} MB", b as f64 / 1_048_576.0)
+    } else if b >= 1 << 10 {
+        format!("{:.0} KB", b as f64 / 1024.0)
+    } else {
+        format!("{b} B")
+    }
+}
+
+fn format_cache_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.2} GB", bytes as f64 / (1_u64 << 30) as f64)
+    } else {
+        format_size(bytes)
+    }
+}
+
+fn format_video_time(milliseconds: i64) -> String {
+    let seconds = (milliseconds.max(0) / 1000) as u64;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+fn apply_page_scrollbar_style(ui: &mut egui::Ui) -> Arc<egui::Style> {
+    let previous = ui.style().clone();
+    let style = ui.style_mut();
+    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 15.0;
+    style.spacing.scroll.foreground_color = false;
+    style.visuals.extreme_bg_color = egui::Color32::from_gray(70);
+    style.visuals.widgets.inactive.bg_fill = egui::Color32::from_gray(125);
+    style.visuals.widgets.hovered.bg_fill = egui::Color32::from_gray(145);
+    style.visuals.widgets.active.bg_fill = egui::Color32::from_gray(160);
+    previous
+}
+
+fn restore_ui_style(ui: &mut egui::Ui, previous: Arc<egui::Style>) {
+    *ui.style_mut() = (*previous).clone();
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+/// 找「桌面 / 下載 / 圖片…」這類使用者資料夾（也考慮 OneDrive 備份後的位置）
+fn known_folder(names: &[&str]) -> Option<PathBuf> {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    if let Some(h) = home_dir() {
+        bases.push(h);
+    }
+    // 優先使用使用者設定檔底下的標準路徑；OneDrive 只有在標準目錄不存在時才回退。
+    if let Some(o) = std::env::var_os("OneDrive") {
+        let onedrive = PathBuf::from(o);
+        if !bases.contains(&onedrive) {
+            bases.push(onedrive);
+        }
+    }
+    for b in &bases {
+        for n in names {
+            let p = b.join(n);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+// ───────────────────────── 檔案清單與排序 ─────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+enum EntryKind {
+    Image,
+    Video,
+    Archive,
+    Pdf,
+    Folder,
+}
+
+#[derive(Clone)]
+struct FileEntry {
+    path: PathBuf,
+    name: String,
+    ext: String,
+    modified: SystemTime,
+    size: u64,
+    kind: EntryKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SortKey {
+    Name,
+    Type,
+    Modified,
+    Size,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SortSpec {
+    key: SortKey,
+    asc: bool,
+}
+
+/// 掃描資料夾：收支援的圖片、壓縮檔，以及子資料夾
+fn scan_dir(dir: &Path) -> Vec<FileEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let Ok(meta) = e.metadata() else { continue };
+        let is_dir = meta.is_dir();
+        if is_dir && is_hidden(&e) {
+            continue;
+        }
+        if !is_dir && !meta.is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        let ext = if is_dir {
+            String::new()
+        } else {
+            Path::new(&name)
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        let kind = if is_dir {
+            EntryKind::Folder
+        } else if IMAGE_EXTS.contains(&ext.as_str()) {
+            EntryKind::Image
+        } else if VIDEO_EXTS.contains(&ext.as_str()) {
+            EntryKind::Video
+        } else if ARCHIVE_EXTS.contains(&ext.as_str()) {
+            EntryKind::Archive
+        } else if ext == "pdf" {
+            EntryKind::Pdf
+        } else {
+            continue;
+        };
+        out.push(FileEntry {
+            path: e.path(),
+            name,
+            ext,
+            modified: meta.modified().unwrap_or(UNIX_EPOCH),
+            size: meta.len(),
+            kind,
+        });
+    }
+    out
+}
+
+fn sort_entries(v: &mut [FileEntry], spec: SortSpec) {
+    v.sort_by(|a, b| {
+        // 資料夾永遠排在檔案前面（遞增 / 遞減只影響各自群組內的順序）
+        let fa = a.kind == EntryKind::Folder;
+        let fb = b.kind == EntryKind::Folder;
+        if fa != fb {
+            return if fa {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        // 資料夾本身的 metadata 長度不是資料夾內容大小，大小排序時資料夾仍依名稱排列。
+        if fa && spec.key == SortKey::Size {
+            return natural_cmp(&a.name, &b.name);
+        }
+        let ord = match spec.key {
+            SortKey::Name => natural_cmp(&a.name, &b.name),
+            SortKey::Type => a
+                .ext
+                .cmp(&b.ext)
+                .then_with(|| natural_cmp(&a.name, &b.name)),
+            SortKey::Modified => a
+                .modified
+                .cmp(&b.modified)
+                .then_with(|| natural_cmp(&a.name, &b.name)),
+            SortKey::Size => a
+                .size
+                .cmp(&b.size)
+                .then_with(|| natural_cmp(&a.name, &b.name)),
+        };
+        if spec.asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+fn format_entry_info(e: &FileEntry) -> String {
+    let dt: chrono::DateTime<chrono::Local> = e.modified.into();
+    let name = display_name(&e.name);
+    if e.kind == EntryKind::Folder {
+        format!("{}\n{}", name, dt.format("%Y-%m-%d %H:%M"))
+    } else {
+        format!(
+            "{}\n{}　{}",
+            name,
+            dt.format("%Y-%m-%d %H:%M"),
+            format_size(e.size)
+        )
+    }
+}
+
+fn list_images(dir: &Path, spec: SortSpec) -> Result<Vec<PathBuf>, String> {
+    let mut entries: Vec<FileEntry> = scan_dir(dir)
+        .into_iter()
+        .filter(|e| e.kind == EntryKind::Image)
+        .collect();
+    if entries.is_empty() {
+        return Err("這個資料夾裡沒有支援的圖片".to_string());
+    }
+    sort_entries(&mut entries, spec);
+    Ok(entries.into_iter().map(|e| e.path).collect())
+}
+
+// ───────────────────────── 書（資料夾 / ZIP / RAR / 7z） ─────────────────────────
+
+enum Book {
+    Folder {
+        files: Vec<PathBuf>,
+    },
+    Zip {
+        archive: zip::ZipArchive<File>,
+        entries: Vec<(usize, String)>,
+        skipped_entries: usize,
+    },
+    /// RAR / 7z：先把圖片解壓縮到暫存資料夾，關閉時自動刪除
+    Extracted {
+        files: Vec<PathBuf>,
+        names: Vec<String>,
+        /// 暫存資料夾（隨機名稱）；這個值被丟棄時會自動刪除整個資料夾
+        _dir: tempfile::TempDir,
+    },
+    Pdf {
+        pdf: Arc<hayro::hayro_syntax::Pdf>,
+        page_count: usize,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ArcKind {
+    Zip,
+    Rar,
+    SevenZ,
+}
+
+/// 先看檔案開頭的特徵碼（所以副檔名錯了也能開，例如實際是 ZIP 的 .cbr），
+/// 認不出來才看副檔名
+fn detect_archive(path: &Path) -> Option<ArcKind> {
+    if path.is_dir() {
+        return None;
+    }
+    if let Ok(mut f) = File::open(path) {
+        let mut head = [0u8; 8];
+        let n = f.read(&mut head).unwrap_or(0);
+        let h = &head[..n];
+        if h.starts_with(b"PK\x03\x04") || h.starts_with(b"PK\x05\x06") {
+            return Some(ArcKind::Zip);
+        }
+        if h.starts_with(b"Rar!\x1a\x07") {
+            return Some(ArcKind::Rar);
+        }
+        if h.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+            return Some(ArcKind::SevenZ);
+        }
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "zip" | "cbz" => Some(ArcKind::Zip),
+        "rar" | "cbr" => Some(ArcKind::Rar),
+        "7z" | "cb7" => Some(ArcKind::SevenZ),
+        _ => None,
+    }
+}
+
+enum LoadMsg {
+    Progress(usize),
+    Done(Result<(Book, PathBuf), String>),
+}
+
+const PDF_CACHE_CAPACITY: usize = 3;
+
+macro_rules! pdf_debug {
+    ($($arg:tt)*) => {{
+        #[cfg(debug_assertions)]
+        eprintln!("[DEBUG] {}", format_args!($($arg)*));
+    }};
+}
+
+#[cfg(debug_assertions)]
+fn pdf_file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "<unknown>".to_string())
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PdfCacheKey {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
+
+struct CachedPdf {
+    key: PdfCacheKey,
+    pdf: Arc<hayro::hayro_syntax::Pdf>,
+    page_count: usize,
+}
+
+struct PdfParseCache {
+    // Oldest entry is at the front; the most recently used is at the back.
+    entries: Mutex<VecDeque<CachedPdf>>,
+}
+
+impl PdfParseCache {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn get(&self, key: &PdfCacheKey) -> Option<(Arc<hayro::hayro_syntax::Pdf>, usize)> {
+        let mut entries = self.entries.lock().ok()?;
+        if let Some(index) = entries.iter().position(|entry| entry.key == *key) {
+            let entry = entries.remove(index)?;
+            let result = (entry.pdf.clone(), entry.page_count);
+            entries.push_back(entry);
+            return Some(result);
+        }
+
+        // A changed file at the same normalized path invalidates its old entry.
+        #[cfg(debug_assertions)]
+        let invalidated: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.key.path == key.path)
+            .map(|entry| {
+                (
+                    pdf_file_name(&entry.key.path),
+                    entry.key.size != key.size,
+                    entry.key.modified != key.modified,
+                )
+            })
+            .collect();
+        entries.retain(|entry| entry.key.path != key.path);
+        drop(entries);
+        #[cfg(debug_assertions)]
+        for (file, size_changed, modified_changed) in invalidated {
+            pdf_debug!(
+                "PDF_CACHE_INVALIDATED file={} size_changed={} modified_changed={}",
+                file,
+                size_changed,
+                modified_changed
+            );
+        }
+        None
+    }
+
+    fn insert(
+        &self,
+        key: PdfCacheKey,
+        pdf: Arc<hayro::hayro_syntax::Pdf>,
+        page_count: usize,
+    ) -> Option<(usize, Option<PathBuf>)> {
+        let mut entries = self.entries.lock().ok()?;
+        entries.retain(|entry| entry.key.path != key.path);
+        #[cfg(debug_assertions)]
+        let file = pdf_file_name(&key.path);
+        entries.push_back(CachedPdf {
+            key,
+            pdf,
+            page_count,
+        });
+        let evicted = if entries.len() > PDF_CACHE_CAPACITY {
+            entries.pop_front().map(|entry| entry.key.path)
+        } else {
+            None
+        };
+        let count = entries.len();
+        pdf_debug!("PDF_CACHE_INSERT file={} entries={}", file, count);
+        #[cfg(debug_assertions)]
+        if let Some(path) = evicted.as_ref() {
+            pdf_debug!("PDF_CACHE_EVICT file={} entries={}", pdf_file_name(path), count);
+        }
+        Some((count, evicted))
+    }
+}
+
+fn pdf_cache_key(path: &Path) -> std::io::Result<PdfCacheKey> {
+    let path = std::fs::canonicalize(path)?;
+    let metadata = std::fs::metadata(&path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "PDF path is not a file",
+        ));
+    }
+    Ok(PdfCacheKey {
+        path,
+        size: metadata.len(),
+        modified: metadata.modified()?,
+    })
+}
+
+struct PdfLoadRequest {
+    path: PathBuf,
+    key: PdfCacheKey,
+    cancel: Arc<AtomicBool>,
+    tx: Sender<LoadMsg>,
+}
+
+struct PdfLoadOutcome {
+    result: Result<(Book, PathBuf), String>,
+    #[cfg(debug_assertions)]
+    parse_completed: bool,
+    #[cfg(debug_assertions)]
+    parse_succeeded: bool,
+    #[cfg(debug_assertions)]
+    cache_inserted: bool,
+}
+
+struct PdfWorkerState {
+    pending: Option<PdfLoadRequest>,
+    shutdown: bool,
+}
+
+struct PdfWorkerQueue {
+    state: Mutex<PdfWorkerState>,
+    ready: Condvar,
+}
+
+struct PdfLoader {
+    queue: Arc<PdfWorkerQueue>,
+}
+
+impl PdfLoader {
+    fn new(cache: Arc<PdfParseCache>) -> Self {
+        let queue = Arc::new(PdfWorkerQueue {
+            state: Mutex::new(PdfWorkerState {
+                pending: None,
+                shutdown: false,
+            }),
+            ready: Condvar::new(),
+        });
+        let worker_queue = queue.clone();
+        std::thread::spawn(move || loop {
+            let request = {
+                let Ok(mut state) = worker_queue.state.lock() else {
+                    return;
+                };
+                let mut state = loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    if state.pending.is_some() {
+                        break state;
+                    }
+                    state = match worker_queue.ready.wait(state) {
+                        Ok(state) => state,
+                        Err(_) => return,
+                    };
+                };
+                state.pending.take()
+            };
+
+            let Some(request) = request else {
+                continue;
+            };
+            if request.cancel.load(SeqCst) {
+                continue;
+            }
+
+            let outcome = load_pdf_for_cache(&request, &cache);
+            // Cache insertion happens even when the UI has cancelled this request.
+            // Its receiver belongs only to that request, so it cannot install into
+            // a later book after the Loading value has been replaced or dropped.
+            let cancelled = request.cancel.load(SeqCst);
+            #[cfg(debug_assertions)]
+            if cancelled && outcome.parse_completed {
+                pdf_debug!(
+                    "PDF_PARSE_COMPLETED_AFTER_CANCEL file={} parse_success={} cache_inserted={}",
+                    pdf_file_name(&request.path),
+                    outcome.parse_succeeded,
+                    outcome.cache_inserted
+                );
+            }
+            if !cancelled {
+                let _ = request.tx.send(LoadMsg::Done(outcome.result));
+            }
+        });
+        Self { queue }
+    }
+
+    fn submit(&self, request: PdfLoadRequest) -> bool {
+        let Ok(mut state) = self.queue.state.lock() else {
+            return false;
+        };
+        if state.shutdown {
+            return false;
+        }
+        if let Some(replaced) = state.pending.replace(request) {
+            replaced.cancel.store(true, SeqCst);
+        }
+        self.queue.ready.notify_one();
+        true
+    }
+}
+
+impl Drop for PdfLoader {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.queue.state.lock() {
+            state.shutdown = true;
+            if let Some(pending) = state.pending.take() {
+                pending.cancel.store(true, SeqCst);
+            }
+            self.queue.ready.notify_all();
+        }
+    }
+}
+
+fn load_pdf_for_cache(
+    request: &PdfLoadRequest,
+    cache: &PdfParseCache,
+) -> PdfLoadOutcome {
+    #[cfg(debug_assertions)]
+    let file = pdf_file_name(&request.path);
+    let current_key = match pdf_cache_key(&request.path) {
+        Ok(key) => key,
+        Err(error) => {
+            return PdfLoadOutcome {
+                result: Err(format!("無法檢查 PDF 檔案：{error}")),
+                #[cfg(debug_assertions)]
+                parse_completed: false,
+                #[cfg(debug_assertions)]
+                parse_succeeded: false,
+                #[cfg(debug_assertions)]
+                cache_inserted: false,
+            }
+        }
+    };
+    if current_key != request.key {
+        return PdfLoadOutcome {
+            result: Err("PDF 檔案在載入前已變更，請重新開啟".to_string()),
+            #[cfg(debug_assertions)]
+            parse_completed: false,
+            #[cfg(debug_assertions)]
+            parse_succeeded: false,
+            #[cfg(debug_assertions)]
+            cache_inserted: false,
+        };
+    }
+    #[cfg(debug_assertions)]
+    let lookup_started = Instant::now();
+    if let Some((pdf, page_count)) = cache.get(&request.key) {
+        pdf_debug!(
+            "PDF_CACHE_HIT file={} lookup_elapsed_ms={} skipped_Book::open=true",
+            file,
+            lookup_started.elapsed().as_millis()
+        );
+        return PdfLoadOutcome {
+            result: Ok((Book::Pdf { pdf, page_count }, request.path.clone())),
+            #[cfg(debug_assertions)]
+            parse_completed: false,
+            #[cfg(debug_assertions)]
+            parse_succeeded: false,
+            #[cfg(debug_assertions)]
+            cache_inserted: false,
+        };
+    }
+
+    #[cfg(debug_assertions)]
+    let parse_started = Instant::now();
+    pdf_debug!("PDF_PARSE_START file={}", file);
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Book::open(
+            &request.path,
+            SortSpec {
+                key: SortKey::Name,
+                asc: true,
+            },
+        )
+    }));
+    #[cfg(debug_assertions)]
+    let parse_succeeded = matches!(&parsed, Ok(Ok(_)));
+    pdf_debug!(
+        "PDF_PARSE_DONE file={} elapsed_ms={} success={}",
+        file,
+        parse_started.elapsed().as_millis(),
+        parse_succeeded
+    );
+    let parsed = match parsed {
+        Ok(Ok(parsed)) => parsed,
+        Ok(Err(error)) => {
+            return PdfLoadOutcome {
+                result: Err(error),
+                #[cfg(debug_assertions)]
+                parse_completed: true,
+                #[cfg(debug_assertions)]
+                parse_succeeded: false,
+                #[cfg(debug_assertions)]
+                cache_inserted: false,
+            }
+        }
+        Err(_) => {
+            return PdfLoadOutcome {
+                result: Err("PDF 檔案損毀，讀取時發生錯誤".to_string()),
+                #[cfg(debug_assertions)]
+                parse_completed: true,
+                #[cfg(debug_assertions)]
+                parse_succeeded: false,
+                #[cfg(debug_assertions)]
+                cache_inserted: false,
+            }
+        }
+    };
+    let (book, _, _) = parsed;
+    let (pdf, page_count) = match book {
+        Book::Pdf { pdf, page_count } => (pdf, page_count),
+        _ => {
+            return PdfLoadOutcome {
+                result: Err("PDF 載入回傳了非 PDF 書本".to_string()),
+                #[cfg(debug_assertions)]
+                parse_completed: true,
+                #[cfg(debug_assertions)]
+                parse_succeeded: false,
+                #[cfg(debug_assertions)]
+                cache_inserted: false,
+            }
+        }
+    };
+
+    let current_key = match pdf_cache_key(&request.path) {
+        Ok(key) => key,
+        Err(error) => {
+            return PdfLoadOutcome {
+                result: Err(format!("無法重新檢查 PDF 檔案：{error}")),
+                #[cfg(debug_assertions)]
+                parse_completed: true,
+                #[cfg(debug_assertions)]
+                parse_succeeded: true,
+                #[cfg(debug_assertions)]
+                cache_inserted: false,
+            }
+        }
+    };
+    if current_key != request.key {
+        return PdfLoadOutcome {
+            result: Err("PDF 檔案在解析期間已變更，結果未快取".to_string()),
+            #[cfg(debug_assertions)]
+            parse_completed: true,
+            #[cfg(debug_assertions)]
+            parse_succeeded: true,
+            #[cfg(debug_assertions)]
+            cache_inserted: false,
+        };
+    }
+
+    #[cfg(debug_assertions)]
+    let cache_inserted = cache
+        .insert(request.key.clone(), pdf.clone(), page_count)
+        .is_some();
+    #[cfg(not(debug_assertions))]
+    drop(cache.insert(request.key.clone(), pdf.clone(), page_count));
+    PdfLoadOutcome {
+        result: Ok((Book::Pdf { pdf, page_count }, request.path.clone())),
+        #[cfg(debug_assertions)]
+        parse_completed: true,
+        #[cfg(debug_assertions)]
+        parse_succeeded: true,
+        #[cfg(debug_assertions)]
+        cache_inserted,
+    }
+}
+
+/// 把壓縮檔裡的圖片逐張寫到暫存資料夾。
+/// 暫存資料夾由 tempfile 建立（名稱隨機、不可預測），Extractor 或 Book 被丟棄時會自動刪除。
+struct Extractor<'a> {
+    dir: Option<tempfile::TempDir>,
+    items: Vec<(String, PathBuf)>,
+    total_bytes: u64,
+    progress: Option<&'a Sender<LoadMsg>>,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl<'a> Extractor<'a> {
+    fn new(
+        progress: Option<&'a Sender<LoadMsg>>,
+        cancel: Option<&'a AtomicBool>,
+    ) -> Result<Self, String> {
+        let dir = tempfile::Builder::new()
+            .prefix("RY_MangaReader-")
+            .tempdir()
+            .map_err(|e| format!("無法建立暫存資料夾：{e}"))?;
+        Ok(Extractor {
+            dir: Some(dir),
+            items: Vec::new(),
+            total_bytes: 0,
+            progress,
+            cancel,
+        })
+    }
+
+    /// 使用者關閉了這本書或改開別的檔案時，會要求中止解壓縮
+    fn cancelled(&self) -> bool {
+        self.cancel.map(|c| c.load(SeqCst)).unwrap_or(false)
+    }
+
+    fn account_discarded(&mut self, bytes: u64) -> Result<(), String> {
+        self.total_bytes = self
+            .total_bytes
+            .checked_add(bytes)
+            .filter(|n| *n <= MAX_EXTRACT_TOTAL)
+            .ok_or_else(|| "壓縮檔解壓縮總量超過安全上限，已停止".to_string())?;
+        Ok(())
+    }
+
+    fn discard<R: Read + ?Sized>(&mut self, reader: &mut R) -> Result<(), String> {
+        discard_stream_limited(reader, &mut self.total_bytes, self.cancel)
+    }
+
+    fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        if self.cancelled() {
+            return Err("已取消".to_string());
+        }
+        // 防止壓縮炸彈：限制張數、單張大小與總大小
+        if self.items.len() >= MAX_EXTRACT_FILES {
+            return Err("壓縮檔內的圖片數量太多，已停止".to_string());
+        }
+        let len = data.len() as u64;
+        let total_after = self
+            .total_bytes
+            .checked_add(len)
+            .filter(|n| *n <= MAX_EXTRACT_TOTAL);
+        if len > MAX_ENTRY_BYTES || total_after.is_none() {
+            return Err("壓縮檔解壓縮後太大，已停止".to_string());
+        }
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("img")
+            .to_ascii_lowercase();
+        let Some(dir) = self.dir.as_ref() else {
+            return Err("內部錯誤：暫存資料夾不存在".to_string());
+        };
+        let file = dir.path().join(format!("{:05}.{}", self.items.len(), ext));
+        std::fs::write(&file, data).map_err(|e| format!("寫入暫存檔失敗：{e}"))?;
+        self.total_bytes = total_after.unwrap_or(self.total_bytes);
+        self.items.push((name.to_string(), file));
+        if let Some(tx) = self.progress {
+            let _ = tx.send(LoadMsg::Progress(self.items.len()));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Book, String> {
+        if self.items.is_empty() {
+            return Err("這個壓縮檔裡沒有支援的圖片".to_string());
+        }
+        let Some(dir) = self.dir.take() else {
+            return Err("內部錯誤：暫存資料夾不存在".to_string());
+        };
+        let mut items = std::mem::take(&mut self.items);
+        items.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        let names: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        let files: Vec<PathBuf> = items.into_iter().map(|i| i.1).collect();
+        Ok(Book::Extracted {
+            files,
+            names,
+            _dir: dir,
+        })
+    }
+}
+
+/// 解開 RAR / 7z。這兩種格式多半是「固態壓縮」，無法直接跳到第 N 張，
+/// 所以一次全部解出來。
+fn open_7z(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>, String> {
+    let file = File::open(path).map_err(|e| format!("無法讀取 7z：{e}"))?;
+    let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+        file,
+        sevenz_rust2::Password::empty(),
+        MAX_7Z_MEMORY_KB,
+    )
+    .map_err(|e| format!("無法讀取 7z：{e}"))?;
+    // 避免多執行緒解壓同時擴大 CPU 與記憶體尖峰。
+    reader.set_thread_count(2);
+    Ok(reader)
+}
+
+fn extract_archive(
+    path: &Path,
+    kind: ArcKind,
+    progress: Option<&Sender<LoadMsg>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Book, String> {
+    let mut ex = Extractor::new(progress, cancel)?;
+    match kind {
+        ArcKind::SevenZ => {
+            let mut reader = open_7z(path)?;
+            let mut failure: Option<String> = None;
+            let mut entry_count = 0usize;
+            reader
+                .for_each_entries(|entry, r| {
+                    entry_count += 1;
+                    if entry_count > MAX_ARCHIVE_ENTRIES {
+                        failure = Some("壓縮檔項目數超過安全上限，已停止".to_string());
+                        return Ok(false);
+                    }
+                    if ex.cancelled() {
+                        failure = Some("已取消".to_string());
+                        return Ok(false);
+                    }
+                    if entry.is_directory() {
+                        return Ok(true);
+                    }
+                    if !is_image_name(entry.name()) {
+                        if let Err(e) = ex.discard(r) {
+                            failure = Some(e);
+                            return Ok(false);
+                        }
+                        return Ok(true);
+                    }
+                    let mut buf = Vec::new();
+                    r.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut buf)?;
+                    if let Err(e) = ex.add(entry.name(), &buf) {
+                        failure = Some(e);
+                        return Ok(false);
+                    }
+                    Ok(true)
+                })
+                .map_err(|e| format!("解壓縮 7z 失敗：{e}"))?;
+            if let Some(e) = failure {
+                return Err(e);
+            }
+        }
+        ArcKind::Rar => {
+            let mut archive = unrar::Archive::new(path)
+                .open_for_processing()
+                .map_err(|e| format!("無法讀取 RAR：{e}"))?;
+            let mut entry_count = 0usize;
+            loop {
+                if ex.cancelled() {
+                    return Err("已取消".to_string());
+                }
+                let header = match archive
+                    .read_header()
+                    .map_err(|e| format!("讀取 RAR 失敗：{e}"))?
+                {
+                    Some(h) => h,
+                    None => break,
+                };
+                entry_count += 1;
+                if entry_count > MAX_ARCHIVE_ENTRIES {
+                    return Err("壓縮檔項目數超過安全上限，已停止".to_string());
+                }
+                let name = header.entry().filename.to_string_lossy().to_string();
+                let is_file = header.entry().is_file();
+                let unpacked_size = header.entry().unpacked_size;
+                let want = is_file && is_image_name(&name) && unpacked_size <= MAX_ENTRY_BYTES;
+                archive = if want {
+                    let (data, rest) =
+                        header.read().map_err(|e| format!("解壓縮 RAR 失敗：{e}"))?;
+                    ex.add(&name, &data)?;
+                    rest
+                } else {
+                    if is_file {
+                        if unpacked_size > MAX_ENTRY_BYTES {
+                            return Err("壓縮檔的單一項目超過安全上限，已停止".to_string());
+                        }
+                        ex.account_discarded(unpacked_size)?;
+                    }
+                    header.skip().map_err(|e| format!("讀取 RAR 失敗：{e}"))?
+                };
+            }
+        }
+        ArcKind::Zip => return Err("內部錯誤：ZIP 不需要解壓縮到暫存".to_string()),
+    }
+    ex.finish()
+}
+
+impl Book {
+    /// 回傳 (書, 實際開啟的路徑, 起始頁)。
+    /// 如果使用者打開的是單張圖片，會改開它所在的資料夾並跳到那一張。
+    fn open(path: &Path, spec: SortSpec) -> Result<(Book, PathBuf, Option<usize>), String> {
+        if path.is_dir() {
+            let files = list_images(path, spec)?;
+            return Ok((Book::Folder { files }, path.to_path_buf(), None));
+        }
+
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            let bytes = read_file_limited_to(path, MAX_PDF_BYTES)?;
+            let pdf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hayro::hayro_syntax::Pdf::new(bytes)
+            }))
+            .map_err(|_| "PDF 檔案損毀，讀取時發生錯誤".to_string())?
+            .map_err(|e| format!("無法讀取 PDF：{e:?}"))?;
+            let page_count = pdf.pages().iter().take(PDF_MAX_PAGES + 1).count();
+            if page_count == 0 {
+                return Err("PDF 裡沒有可讀取的頁面".to_string());
+            }
+            if page_count > PDF_MAX_PAGES {
+                return Err("PDF 頁數超過安全上限，已停止".to_string());
+            }
+            return Ok((
+                Book::Pdf {
+                    pdf: Arc::new(pdf),
+                    page_count,
+                },
+                path.to_path_buf(),
+                None,
+            ));
+        }
+
+        match detect_archive(path) {
+            Some(ArcKind::Zip) => {
+                let file = File::open(path).map_err(|e| format!("無法開啟檔案：{e}"))?;
+                let mut archive =
+                    zip::ZipArchive::new(file).map_err(|e| format!("無法讀取 ZIP：{e}"))?;
+                if archive.len() > MAX_ARCHIVE_ENTRIES {
+                    return Err("壓縮檔項目數超過安全上限，已停止".to_string());
+                }
+                let mut entries: Vec<(usize, String)> = Vec::new();
+                let mut skipped_entries = 0;
+                let has_duplicate_names = archive.has_duplicate_names();
+                for i in 0..archive.len() {
+                    // 逐項檢查標頭；單一項目損毀時略過它，繼續讀取其他項目。
+                    let entry = if has_duplicate_names {
+                        // 重複名稱會觸發 zip 套件的全檔拒絕；此程式只讀取、不解壓到名稱路徑，
+                        // 因此仍逐項讀取，讓其他有效項目可用。
+                        archive.by_index(i)
+                    } else {
+                        archive.by_index_with_options(
+                            i,
+                            zip::read::ZipReadOptions::new().enforce_header_consistency(true),
+                        )
+                    };
+                    let f = match entry {
+                        Ok(f) => f,
+                        Err(_) => {
+                            skipped_entries += 1;
+                            continue;
+                        }
+                    };
+                    if f.is_dir() {
+                        continue;
+                    }
+                    let name = decode_name(f.name_raw());
+                    if is_image_name(&name) && !name.contains("__MACOSX") {
+                        if entries.len() >= MAX_EXTRACT_FILES {
+                            return Err("壓縮檔圖片數量超過安全上限，已停止".to_string());
+                        }
+                        entries.push((i, name));
+                    }
+                }
+                if entries.is_empty() {
+                    return Err("這個壓縮檔裡沒有支援的圖片".to_string());
+                }
+                entries.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+                Ok((
+                    Book::Zip {
+                        archive,
+                        entries,
+                        skipped_entries,
+                    },
+                    path.to_path_buf(),
+                    None,
+                ))
+            }
+            Some(k) => {
+                // RAR / 7z（App 會改走背景執行緒；這裡是同步的備用路徑）
+                let book = extract_archive(path, k, None, None)?;
+                Ok((book, path.to_path_buf(), None))
+            }
+            None if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| matches!(e.to_ascii_lowercase().as_str(), "lzh" | "cab" | "tar"))
+                .unwrap_or(false) =>
+            {
+                Err("目前不支援這種壓縮格式，請先轉成 ZIP / CBZ".to_string())
+            }
+            None if is_image_name(&path.to_string_lossy()) => {
+                let dir = match path.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+                    _ => PathBuf::from("."),
+                };
+                let files = list_images(&dir, spec)?;
+                let start = files.iter().position(|f| f.file_name() == path.file_name());
+                Ok((Book::Folder { files }, dir, start))
+            }
+            None => Err("不支援的檔案格式".to_string()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Book::Folder { files } => files.len(),
+            Book::Zip { entries, .. } => entries.len(),
+            Book::Extracted { files, .. } => files.len(),
+            Book::Pdf { page_count, .. } => *page_count,
+        }
+    }
+
+    fn name(&self, i: usize) -> String {
+        match self {
+            Book::Folder { files } => files[i]
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            Book::Zip { entries, .. } => entries[i].1.clone(),
+            Book::Extracted { names, .. } => names[i].clone(),
+            Book::Pdf { .. } => format!("Page {}", i + 1),
+        }
+    }
+
+    /// 第 i 頁的來源（交給背景執行緒去讀檔 / 解壓縮）
+    fn page_source(&self, i: usize, book_path: Option<&Path>) -> Result<PageSource, String> {
+        match self {
+            Book::Folder { files } | Book::Extracted { files, .. } => files
+                .get(i)
+                .cloned()
+                .map(PageSource::File)
+                .ok_or_else(|| "頁碼超出範圍".to_string()),
+            Book::Zip { entries, .. } => {
+                let (index, _) = entries.get(i).ok_or_else(|| "頁碼超出範圍".to_string())?;
+                let path = book_path.ok_or_else(|| "找不到壓縮檔路徑".to_string())?;
+                Ok(PageSource::ZipEntry {
+                    path: path.to_path_buf(),
+                    index: *index,
+                })
+            }
+            Book::Pdf { pdf, page_count } => {
+                if i >= *page_count {
+                    return Err("頁碼超出範圍".to_string());
+                }
+                Ok(PageSource::PdfPage {
+                    pdf: pdf.clone(),
+                    index: i,
+                })
+            }
+        }
+    }
+
+    fn read(&mut self, i: usize) -> Result<Vec<u8>, String> {
+        match self {
+            Book::Folder { files } => read_file_limited(&files[i]),
+            Book::Extracted { files, .. } => read_file_limited(&files[i]),
+            Book::Zip {
+                archive, entries, ..
+            } => read_zip_file(archive, entries[i].0),
+            Book::Pdf { .. } => Err("PDF 頁面不是圖片檔案".to_string()),
+        }
+    }
+}
+
+// ───────────────────────── 縮圖（背景執行緒） ─────────────────────────
+
+/// 後進先出的工作佇列：最新要求的（也就是畫面上現在看得到的）縮圖先處理，
+/// 快速捲動時不會把時間浪費在早就捲過去的項目上
+struct JobQueue<T> {
+    items: Mutex<Vec<T>>,
+    wake: std::sync::Condvar,
+}
+
+impl<T> JobQueue<T> {
+    fn new() -> Self {
+        JobQueue {
+            items: Mutex::new(Vec::new()),
+            wake: std::sync::Condvar::new(),
+        }
+    }
+
+    /// 放入工作；超過 cap 時丟掉最舊的並回傳，讓呼叫端知道哪些沒被處理
+    fn push(&self, job: T, cap: usize) -> Vec<T> {
+        let mut dropped = Vec::new();
+        if let Ok(mut g) = self.items.lock() {
+            g.push(job);
+            if g.len() > cap {
+                let extra = g.len() - cap;
+                dropped = g.drain(..extra).collect();
+            }
+        }
+        self.wake.notify_one();
+        dropped
+    }
+
+    fn clear(&self) {
+        if let Ok(mut g) = self.items.lock() {
+            g.clear();
+        }
+    }
+
+    /// 取出最新的一個工作；沒有的話就等
+    fn pop(&self) -> Option<T> {
+        let mut g = self.items.lock().ok()?;
+        loop {
+            if let Some(job) = g.pop() {
+                return Some(job);
+            }
+            g = self.wake.wait(g).ok()?;
+        }
+    }
+}
+
+/// 資料夾裡依檔名排序的第一張圖片：只走一遍目錄，不排序、也不讀每個檔案的中繼資料
+fn first_image_in_dir(dir: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(String, PathBuf)> = None;
+    for e in rd.flatten() {
+        let fname = e.file_name();
+        let name = fname.to_string_lossy();
+        if !is_image_name(&name) {
+            continue;
+        }
+        if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let better = match &best {
+            Some((b, _)) => natural_cmp(&name, b) == Ordering::Less,
+            None => true,
+        };
+        if better {
+            best = Some((name.to_string(), e.path()));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+struct ThumbJob {
+    path: PathBuf,
+    gen: u64,
+}
+
+struct ThumbResult {
+    path: PathBuf,
+    gen: u64,
+    image: Option<egui::ColorImage>,
+}
+
+enum Thumb {
+    Pending,
+    Ready(egui::TextureHandle),
+    Failed,
+}
+
+/// 縮圖磁碟快取：每筆只存 256px RGBA 縮圖，採來源路徑、大小和修改時間判定是否過期。
+#[derive(Clone)]
+struct ThumbnailDiskCache {
+    directory: PathBuf,
+    lock: Arc<Mutex<()>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl ThumbnailDiskCache {
+    fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Library").join("Caches"))
+            .unwrap_or_else(std::env::temp_dir);
+        #[cfg(not(target_os = "macos"))]
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"))
+                    })
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        Self {
+            directory: base.join("RY_MangaReader").join("thumbnail_cache"),
+            lock: Arc::new(Mutex::new(())),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn source_key_path(path: &Path) -> Option<PathBuf> {
+        let source = if path.is_dir() {
+            first_image_in_dir(path)?
+        } else {
+            path.to_path_buf()
+        };
+        Some(std::fs::canonicalize(&source).unwrap_or(source))
+    }
+
+    fn cache_file(&self, path: &Path) -> Option<PathBuf> {
+        let source = Self::source_key_path(path)?;
+        let metadata = std::fs::metadata(&source).ok()?;
+        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        metadata.len().hash(&mut hasher);
+        modified.as_secs().hash(&mut hasher);
+        modified.subsec_nanos().hash(&mut hasher);
+        THUMB_GEN_SIDE.hash(&mut hasher);
+        THUMB_CACHE_MAGIC.hash(&mut hasher);
+        Some(self.directory.join(format!("{:016x}.bin", hasher.finish())))
+    }
+
+    fn load(&self, path: &Path) -> Option<egui::ColorImage> {
+        let _guard = self.lock();
+        let file = self.cache_file(path)?;
+        match read_thumbnail_cache(&file) {
+            Some(image) => Some(image),
+            None => {
+                // 損壞或格式不符的快取刪除後照常重建，不影響來源檔案。
+                let _ = std::fs::remove_file(file);
+                None
+            }
+        }
+    }
+
+    fn save(&self, source: &Path, image: &egui::ColorImage, generation: u64) {
+        if self.generation.load(SeqCst) != generation
+            || image.size.is_empty()
+            || image.size[0] == 0
+            || image.size[1] == 0
+            || image.size[0] > THUMB_GEN_SIDE as usize
+            || image.size[1] > THUMB_GEN_SIDE as usize
+        {
+            return;
+        }
+        let Some(target) = self.cache_file(source) else {
+            return;
+        };
+        let mut bytes = Vec::with_capacity(
+            THUMB_CACHE_HEADER_BYTES as usize + image.pixels.len().saturating_mul(4),
+        );
+        bytes.extend_from_slice(THUMB_CACHE_MAGIC);
+        bytes.extend_from_slice(&(image.size[0] as u32).to_le_bytes());
+        bytes.extend_from_slice(&(image.size[1] as u32).to_le_bytes());
+        for pixel in &image.pixels {
+            bytes.extend_from_slice(&pixel.to_array());
+        }
+        if bytes.len() as u64 > THUMB_CACHE_MAX_FILE_BYTES
+            || bytes.len() as u64 > THUMB_DISK_CACHE_LIMIT
+        {
+            return;
+        }
+
+        let _guard = self.lock();
+        if self.generation.load(SeqCst) != generation
+            || std::fs::create_dir_all(&self.directory).is_err()
+        {
+            return;
+        }
+        if !make_room_for_thumbnail(&self.directory, &target, bytes.len() as u64) {
+            return;
+        }
+        // Persist atomically so interruption cannot leave a partially written valid cache file.
+        let Ok(mut temp) = tempfile::NamedTempFile::new_in(&self.directory) else {
+            return;
+        };
+        if temp.write_all(&bytes).is_err() {
+            return;
+        }
+        let _ = temp.persist(target);
+    }
+
+    fn clear(&self) -> Result<usize, String> {
+        let _guard = self.lock();
+        self.generation.fetch_add(1, SeqCst);
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut removed = 0;
+        let mut failed = false;
+        for entry in entries.flatten() {
+            if entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+            {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => removed += 1,
+                    Err(_) => failed = true,
+                }
+            }
+        }
+        if failed {
+            Err("部分縮圖快取檔無法刪除".to_string())
+        } else {
+            Ok(removed)
+        }
+    }
+
+    fn usage(&self) -> (usize, u64) {
+        let _guard = self.lock();
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return (0, 0);
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                (entry.path().extension().and_then(|ext| ext.to_str()) == Some("bin"))
+                    .then(|| entry.metadata().ok().map(|metadata| metadata.len()))
+                    .flatten()
+            })
+            .fold((0, 0_u64), |(count, bytes), size| {
+                (count + 1, bytes.saturating_add(size))
+            })
+    }
+}
+
+fn read_thumbnail_cache(path: &Path) -> Option<egui::ColorImage> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() < THUMB_CACHE_HEADER_BYTES || metadata.len() > THUMB_CACHE_MAX_FILE_BYTES {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if data.get(..8)? != THUMB_CACHE_MAGIC {
+        return None;
+    }
+    let width = u32::from_le_bytes(data.get(8..12)?.try_into().ok()?) as usize;
+    let height = u32::from_le_bytes(data.get(12..16)?.try_into().ok()?) as usize;
+    let rgba_len = width.checked_mul(height)?.checked_mul(4)?;
+    if width == 0
+        || height == 0
+        || width > THUMB_GEN_SIDE as usize
+        || height > THUMB_GEN_SIDE as usize
+        || data.len() != THUMB_CACHE_HEADER_BYTES as usize + rgba_len
+    {
+        return None;
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [width, height],
+        &data[THUMB_CACHE_HEADER_BYTES as usize..],
+    ))
+}
+
+fn make_room_for_thumbnail(directory: &Path, target: &Path, new_size: u64) -> bool {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return false;
+    };
+    let mut files: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == target || path.extension().and_then(|ext| ext.to_str()) != Some("bin") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        total = total.saturating_add(metadata.len());
+        files.push((
+            metadata.modified().unwrap_or(UNIX_EPOCH),
+            path,
+            metadata.len(),
+        ));
+    }
+    if total.saturating_add(new_size) <= THUMB_DISK_CACHE_LIMIT {
+        return true;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    for (_, path, size) in files {
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(size);
+            if total.saturating_add(new_size) <= THUMB_DISK_CACHE_LIMIT {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// RAR / 7z：只讀出壓縮檔裡「第一張」圖片（照壓縮檔內的順序），讀到就停，不需要整包解壓縮
+fn archive_first_image(path: &Path, kind: ArcKind) -> Option<Vec<u8>> {
+    match kind {
+        ArcKind::SevenZ => {
+            let mut reader = open_7z(path).ok()?;
+            let mut found: Option<Vec<u8>> = None;
+            let mut unpacked_total = 0_u64;
+            let mut entry_count = 0usize;
+            let _ = reader.for_each_entries(|entry, r| {
+                entry_count += 1;
+                if entry_count > MAX_ARCHIVE_ENTRIES {
+                    return Ok(false);
+                }
+                if entry.is_directory() {
+                    return Ok(true);
+                }
+                if !is_image_name(entry.name()) {
+                    if discard_stream_limited(r, &mut unpacked_total, None).is_err() {
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                }
+                let mut buf = Vec::new();
+                r.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut buf)?;
+                if buf.len() as u64 <= MAX_ENTRY_BYTES {
+                    found = Some(buf);
+                }
+                Ok(false) // 找到了（或太大而放棄），停止
+            });
+            found
+        }
+        ArcKind::Rar => {
+            let mut archive = unrar::Archive::new(path).open_for_processing().ok()?;
+            let mut unpacked_total = 0_u64;
+            let mut entry_count = 0usize;
+            loop {
+                let header = archive.read_header().ok()??;
+                entry_count += 1;
+                if entry_count > MAX_ARCHIVE_ENTRIES {
+                    return None;
+                }
+                let name = header.entry().filename.to_string_lossy().to_string();
+                let is_file = header.entry().is_file();
+                let unpacked_size = header.entry().unpacked_size;
+                if header.entry().is_file()
+                    && is_image_name(&name)
+                    && unpacked_size <= MAX_ENTRY_BYTES
+                {
+                    let (data, _rest) = header.read().ok()?;
+                    return Some(data);
+                }
+                if is_file {
+                    if unpacked_size > MAX_ENTRY_BYTES {
+                        return None;
+                    }
+                    unpacked_total = unpacked_total.checked_add(unpacked_size)?;
+                    if unpacked_total > MAX_EXTRACT_TOTAL {
+                        return None;
+                    }
+                }
+                archive = header.skip().ok()?;
+            }
+        }
+        ArcKind::Zip => None,
+    }
+}
+
+/// 圖片檔直接縮；影片取第一個影格；ZIP / RAR / 7z / 資料夾取裡面第一張當封面
+fn make_thumb(path: &Path) -> Option<egui::ColorImage> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !path.is_dir() && VIDEO_EXTS.contains(&ext.as_str()) {
+        return make_video_thumb(path);
+    }
+    if ext == "pdf" {
+        let bytes = read_file_limited(path).ok()?;
+        let pdf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hayro::hayro_syntax::Pdf::new(bytes)
+        }))
+        .ok()?
+        .ok()?;
+        let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_pdf_page(&pdf, 0, THUMB_GEN_SIDE)
+        }))
+        .ok()?
+        .ok()?;
+        let rgba: Vec<u8> = page.pixels.iter().flat_map(|p| p.to_array()).collect();
+        let image = image::RgbaImage::from_raw(page.size[0] as u32, page.size[1] as u32, rgba)?;
+        let thumb =
+            image::DynamicImage::ImageRgba8(image).thumbnail(THUMB_GEN_SIDE, THUMB_GEN_SIDE);
+        let rgba = thumb.into_rgba8();
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        ));
+    }
+    let bytes = if path.is_dir() {
+        // 資料夾：用裡面第一張圖當縮圖
+        read_file_limited(&first_image_in_dir(path)?).ok()?
+    } else if IMAGE_EXTS.contains(&ext.as_str()) {
+        read_file_limited(path).ok()?
+    } else {
+        match detect_archive(path) {
+            Some(ArcKind::Zip) => {
+                // ZIP 取排序後的第一張
+                let spec = SortSpec {
+                    key: SortKey::Name,
+                    asc: true,
+                };
+                let (mut book, _, _) = Book::open(path, spec).ok()?;
+                book.read(0).ok()?
+            }
+            Some(kind) => archive_first_image(path, kind)?,
+            None => return None,
+        }
+    };
+    let img = decode_dynamic(&bytes).ok()?;
+    let img = img.thumbnail(THUMB_GEN_SIDE, THUMB_GEN_SIDE);
+    let rgba = img.into_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rgba.as_raw(),
+    ))
+}
+
+/// 用 FFmpeg 解出影片第一個畫格作為預覽縮圖；損毀或不支援的影片只顯示通用圖示。
+fn make_video_thumb(path: &Path) -> Option<egui::ColorImage> {
+    ffmpeg::init().ok()?;
+    let mut input = ffmpeg::format::input(&path).ok()?;
+    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+    let stream_index = stream.index();
+    let params = stream.parameters();
+    let decoder = ffmpeg::codec::context::Context::from_parameters(params)
+        .ok()?
+        .decoder()
+        .video()
+        .ok()?;
+    let width = decoder.width();
+    let height = decoder.height();
+    if width == 0 || height == 0 || (width as u64).saturating_mul(height as u64) > MAX_DECODE_PIXELS
+    {
+        return None;
+    }
+    let factor = (THUMB_GEN_SIDE as f64 / width as f64)
+        .min(THUMB_GEN_SIDE as f64 / height as f64)
+        .min(1.0);
+    let thumb_width = ((width as f64 * factor).round() as u32).max(1);
+    let thumb_height = ((height as f64 * factor).round() as u32).max(1);
+    let mut scaler = ffmpeg::software::scaling::context::Context::get(
+        decoder.format(),
+        width,
+        height,
+        ffmpeg::format::Pixel::RGBA,
+        thumb_width,
+        thumb_height,
+        ffmpeg::software::scaling::flag::Flags::BILINEAR,
+    )
+    .ok()?;
+    let mut decoder = decoder;
+    let mut decoded = ffmpeg::frame::Video::empty();
+    let mut rgba = ffmpeg::frame::Video::empty();
+    for packet_result in input.packets() {
+        let Ok((stream, packet)) = packet_result else {
+            continue;
+        };
+
+        if stream.index() != stream_index {
+            continue;
+        }
+        decoder.send_packet(&packet).ok()?;
+        if decoder.receive_frame(&mut decoded).is_ok() {
+            scaler.run(&decoded, &mut rgba).ok()?;
+            let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+            let stride = rgba.stride(0);
+            let plane = rgba.data(0);
+            let mut pixels = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
+            for y in 0..h {
+                let start = y.checked_mul(stride)?;
+                pixels.extend_from_slice(plane.get(start..start.checked_add(w.checked_mul(4)?)?)?);
+            }
+            return Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels));
+        }
+    }
+    None
+}
+
+fn spawn_thumb_workers(
+    ctx: egui::Context,
+    gen: Arc<AtomicU64>,
+    disk_cache: ThumbnailDiskCache,
+) -> (Arc<JobQueue<ThumbJob>>, Receiver<ThumbResult>) {
+    let queue: Arc<JobQueue<ThumbJob>> = Arc::new(JobQueue::new());
+    let (res_tx, res_rx) = mpsc::channel::<ThumbResult>();
+    for _ in 0..THUMB_WORKERS {
+        let queue = queue.clone();
+        let res_tx = res_tx.clone();
+        let ctx = ctx.clone();
+        let gen = gen.clone();
+        let disk_cache = disk_cache.clone();
+        std::thread::spawn(move || loop {
+            let Some(job) = queue.pop() else {
+                return;
+            };
+            if job.gen != gen.load(SeqCst) {
+                continue; // 使用者已經切到別的資料夾，這個工作作廢
+            }
+            // 損毀的檔案造成 panic 時，只放棄這一張縮圖，不讓背景執行緒死掉
+            let cache_generation = disk_cache.generation.load(SeqCst);
+            let image = std::panic::catch_unwind(|| {
+                disk_cache.load(&job.path).or_else(|| {
+                    let image = make_thumb(&job.path);
+                    if let Some(image) = &image {
+                        disk_cache.save(&job.path, image, cache_generation);
+                    }
+                    image
+                })
+            })
+            .unwrap_or(None);
+            let sent = res_tx.send(ThumbResult {
+                path: job.path,
+                gen: job.gen,
+                image,
+            });
+            if sent.is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        });
+    }
+    (queue, res_rx)
+}
+
+// ───────────────────────── 資料夾樹 ─────────────────────────
+
+struct TreeNode {
+    name: String,
+    path: PathBuf,
+    children: Option<Vec<TreeNode>>,
+}
+
+impl TreeNode {
+    fn new(name: String, path: PathBuf) -> Self {
+        TreeNode {
+            name,
+            path,
+            children: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_hidden(e: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // 0x2 = 隱藏、0x4 = 系統
+    e.metadata()
+        .map(|m| m.file_attributes() & 0x6 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_hidden(e: &std::fs::DirEntry) -> bool {
+    e.file_name().to_string_lossy().starts_with('.')
+}
+
+fn load_subdirs(dir: &Path) -> Vec<TreeNode> {
+    let mut v: Vec<TreeNode> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !is_hidden(e))
+                .map(|e| TreeNode::new(e.file_name().to_string_lossy().to_string(), e.path()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    v
+}
+
+fn tree_roots() -> Vec<TreeNode> {
+    let mut v = Vec::new();
+    if let Some(h) = home_dir() {
+        v.push(TreeNode::new("使用者資料夾".to_string(), h));
+    }
+    let known: [(&str, &[&str]); 6] = [
+        ("桌面", &["Desktop", "桌面"]),
+        ("下載", &["Downloads", "下載"]),
+        ("文件", &["Documents", "文件"]),
+        ("圖片", &["Pictures", "圖片"]),
+        ("影片", &["Videos", "影片"]),
+        ("音樂", &["Music", "音樂"]),
+    ];
+    for (label, names) in known {
+        if let Some(p) = known_folder(names) {
+            v.push(TreeNode::new(label.to_string(), p));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for letter in b'C'..=b'Z' {
+            let p = PathBuf::from(format!("{}:\\", letter as char));
+            if p.exists() {
+                v.push(TreeNode::new(format!("本機磁碟 ({}:)", letter as char), p));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        v.push(TreeNode::new("/".to_string(), PathBuf::from("/")));
+    }
+    v
+}
+
+fn clear_tree_expansion_state(ctx: &egui::Context, nodes: &[TreeNode]) {
+    for node in nodes {
+        let id = egui::Id::new(("filesystem_tree", node.path.clone()));
+        if let Some(state) = egui::collapsing_header::CollapsingState::load(ctx, id) {
+            state.remove(ctx);
+        }
+        if let Some(children) = &node.children {
+            clear_tree_expansion_state(ctx, children);
+        }
+    }
+}
+
+fn tree_ui(
+    ui: &mut egui::Ui,
+    node: &mut TreeNode,
+    current: Option<&Path>,
+    clicked: &mut Option<PathBuf>,
+    language: Language,
+    expanded_paths: &mut HashSet<String>,
+    expansion_changed: &mut bool,
+) {
+    let is_cur = current == Some(node.path.as_path());
+    let id_path = node.path.clone();
+    let tree_state_id = egui::Id::new(("filesystem_tree", node.path.clone()));
+    let path_key = node.path.to_string_lossy().into_owned();
+    let default_open = expanded_paths.contains(&path_key);
+    let response = ui
+        .push_id(id_path, |ui| {
+            let header = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                tree_state_id,
+                default_open,
+            )
+            .show_header(ui, |ui| {
+                let icon_response = paint_tree_icon(ui, node);
+                let display_name = match node.name.as_str() {
+                    "使用者資料夾" | "桌面" | "下載" | "文件" | "圖片" | "影片" | "音樂" => {
+                        tr(
+                            language,
+                            match node.name.as_str() {
+                                "使用者資料夾" => "使用者資料夾",
+                                "桌面" => "桌面",
+                                "下載" => "下載",
+                                "文件" => "文件",
+                                "圖片" => "圖片",
+                                "影片" => "影片",
+                                _ => "音樂",
+                            },
+                        )
+                        .to_string()
+                    }
+                    _ if node.name.starts_with("本機磁碟 (") => match language {
+                        Language::TraditionalChinese => node.name.clone(),
+                        Language::SimplifiedChinese => node.name.replace("本機磁碟", "本地磁盘"),
+                        Language::English => node.name.replace("本機磁碟", "Local Disk"),
+                        Language::Japanese => node.name.replace("本機磁碟", "ローカルディスク"),
+                    },
+                    _ => node.name.clone(),
+                };
+                let label_text = if is_cur {
+                    egui::RichText::new(display_name)
+                        .strong()
+                        .color(egui::Color32::from_rgb(120, 170, 255))
+                } else {
+                    egui::RichText::new(display_name)
+                };
+                let label = ui
+                    .add(egui::Label::new(label_text).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::Default);
+                if icon_response.clicked() || label.clicked() {
+                    *clicked = Some(node.path.clone());
+                }
+            });
+            let is_open = header.is_open();
+            let response = header.body(|ui| {
+                if node.children.is_none() {
+                    node.children = Some(load_subdirs(&node.path));
+                }
+                if let Some(children) = node.children.as_mut() {
+                    for child in children {
+                        tree_ui(
+                            ui,
+                            child,
+                            current,
+                            clicked,
+                            language,
+                            expanded_paths,
+                            expansion_changed,
+                        );
+                    }
+                }
+            });
+            if is_open {
+                if expanded_paths.insert(path_key.clone()) {
+                    *expansion_changed = true;
+                }
+            } else if expanded_paths.remove(&path_key) {
+                *expansion_changed = true;
+            }
+            response
+        })
+        .inner;
+    if response.1.response.clicked() {
+        *clicked = Some(node.path.clone());
+    }
+}
+
+fn paint_tree_icon(ui: &mut egui::Ui, node: &TreeNode) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 16.0), egui::Sense::click());
+    let painter = ui.painter();
+    let is_drive = node.name.starts_with("本機磁碟") || node.path.to_string_lossy().ends_with(':');
+    if is_drive {
+        let body = egui::Rect::from_min_max(
+            rect.min + egui::vec2(1.0, 3.0),
+            rect.max - egui::vec2(1.0, 1.0),
+        );
+        painter.rect_filled(body, 2.0, egui::Color32::from_rgb(166, 177, 185));
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                body.min + egui::vec2(2.0, 2.0),
+                egui::pos2(body.right() - 2.0, body.center().y),
+            ),
+            1.0,
+            egui::Color32::from_rgb(224, 231, 235),
+        );
+        painter.circle_filled(
+            egui::pos2(body.right() - 3.0, body.bottom() - 2.0),
+            1.0,
+            egui::Color32::from_rgb(70, 145, 210),
+        );
+    } else {
+        let back = egui::Rect::from_min_max(
+            rect.min + egui::vec2(1.0, 3.0),
+            rect.max - egui::vec2(1.0, 1.0),
+        );
+        let tab = egui::Rect::from_min_max(
+            rect.min + egui::vec2(2.0, 1.0),
+            rect.min + egui::vec2(9.0, 6.0),
+        );
+        let color = match node.name.as_str() {
+            "桌面" => egui::Color32::from_rgb(91, 173, 226),
+            "下載" => egui::Color32::from_rgb(86, 183, 133),
+            "文件" => egui::Color32::from_rgb(157, 174, 192),
+            "圖片" => egui::Color32::from_rgb(83, 166, 213),
+            "影片" => egui::Color32::from_rgb(156, 125, 207),
+            "音樂" => egui::Color32::from_rgb(220, 133, 145),
+            _ => egui::Color32::from_rgb(237, 190, 83),
+        };
+        painter.rect_filled(back, 2.0, color.gamma_multiply(0.88));
+        painter.rect_filled(tab, 1.5, color);
+        let front = egui::Rect::from_min_max(
+            rect.min + egui::vec2(1.0, 6.0),
+            rect.max - egui::vec2(1.0, 1.0),
+        );
+        painter.rect_filled(front, 2.0, color);
+        painter.line_segment(
+            [
+                front.left_bottom() + egui::vec2(1.0, -1.0),
+                front.right_bottom() + egui::vec2(-1.0, -1.0),
+            ],
+            egui::Stroke::new(1.0_f32, color.gamma_multiply(0.75)),
+        );
+    }
+    response
+}
+// ───────────────────────── 記住閱讀進度 ─────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Language {
+    #[default]
+    TraditionalChinese,
+    SimplifiedChinese,
+    English,
+    Japanese,
+}
+
+impl Language {
+    fn from_code(code: &str) -> Self {
+        match code {
+            "zh-CN" => Self::SimplifiedChinese,
+            "en" => Self::English,
+            "ja" => Self::Japanese,
+            _ => Self::TraditionalChinese,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::TraditionalChinese => "zh-TW",
+            Self::SimplifiedChinese => "zh-CN",
+            Self::English => "en",
+            Self::Japanese => "ja",
+        }
+    }
+
+    fn language_names(self) -> [&'static str; 4] {
+        match self {
+            Self::TraditionalChinese => ["繁體中文", "简体中文", "English", "日本語"],
+            Self::SimplifiedChinese => ["繁体中文", "简体中文", "English", "日本語"],
+            Self::English => [
+                "Traditional Chinese",
+                "Simplified Chinese",
+                "English",
+                "Japanese",
+            ],
+            Self::Japanese => ["繁体字中国語", "簡体字中国語", "英語", "日本語"],
+        }
+    }
+
+    fn about_text(
+        self,
+        cache: String,
+        thumb_count: usize,
+        thumb_bytes: String,
+        cache_location: String,
+    ) -> (&'static str, String) {
+        let body = match self {
+            Self::TraditionalChinese => format!("版本：2.0\n快取用量：約 {cache}\n縮圖暫存檔：{thumb_count} 個，{thumb_bytes}\n縮圖暫存檔位置：{cache_location}\n程式語言：Rust\n需求提供者：R-Yong\n本程式由生成式 AI 協助製作。"),
+            Self::SimplifiedChinese => format!("版本：2.0\n缓存用量：约 {cache}\n缩略图缓存文件：{thumb_count} 个，{thumb_bytes}\n缩略图缓存文件位置：{cache_location}\n编程语言：Rust\n需求提供者：R-Yong\n本程序由生成式 AI 协助制作。"),
+            Self::English => format!("Version: 2.0\nCache usage: approx. {cache}\nThumbnail cache files: {thumb_count}, {thumb_bytes}\nThumbnail cache location: {cache_location}\nProgramming language: Rust\nRequirements provided by: R-Yong\nThis application was made with generative AI assistance."),
+            Self::Japanese => format!("バージョン：2.0\nキャッシュ使用量：約 {cache}\nサムネイルキャッシュ：{thumb_count} 個、{thumb_bytes}\nサムネイル一時ファイルの場所：{cache_location}\nプログラミング言語：Rust\n要件提供者：R-Yong\n本アプリは生成 AI の支援を受けて作成されました。"),
+        };
+        let title = match self {
+            Self::TraditionalChinese => "關於 RY MangaReader",
+            Self::SimplifiedChinese => "关于 RY MangaReader",
+            Self::English => "About RY MangaReader",
+            Self::Japanese => "RY MangaReader について",
+        };
+        (title, body)
+    }
+}
+
+fn tr(language: Language, traditional: &'static str) -> &'static str {
+    match (language, traditional) {
+        (Language::SimplifiedChinese, "檔案") => "文件",
+        (Language::English, "檔案") => "File",
+        (Language::Japanese, "檔案") => "ファイル",
+        (Language::SimplifiedChinese, "檢視") => "视图",
+        (Language::English, "檢視") => "View",
+        (Language::Japanese, "檢視") => "表示",
+        (Language::SimplifiedChinese, "自動播放") => "自动播放",
+        (Language::English, "自動播放") => "Slideshow",
+        (Language::Japanese, "自動播放") => "自動再生",
+        (Language::SimplifiedChinese, "排序") => "排序",
+        (Language::English, "排序") => "Sort",
+        (Language::Japanese, "排序") => "並べ替え",
+        (Language::SimplifiedChinese, "語言") => "语言",
+        (Language::English, "語言") => "Language",
+        (Language::Japanese, "語言") => "言語",
+        (Language::SimplifiedChinese, "說明") => "帮助",
+        (Language::English, "說明") => "Help",
+        (Language::Japanese, "說明") => "ヘルプ",
+        (Language::SimplifiedChinese, "關於 RY MangaReader") => "关于 RY MangaReader",
+        (Language::English, "關於 RY MangaReader") => "About RY MangaReader",
+        (Language::Japanese, "關於 RY MangaReader") => "RY MangaReader について",
+        (Language::SimplifiedChinese, "開啟檔案…  (Ctrl+O)") => "打开文件…  (Ctrl+O)",
+        (Language::English, "開啟檔案…  (Ctrl+O)") => "Open File…  (Ctrl+O)",
+        (Language::Japanese, "開啟檔案…  (Ctrl+O)") => "ファイルを開く…  (Ctrl+O)",
+        (Language::SimplifiedChinese, "刪除縮圖暫存檔") => "删除缩略图缓存",
+        (Language::English, "刪除縮圖暫存檔") => "Clear Thumbnail Cache",
+        (Language::Japanese, "刪除縮圖暫存檔") => "サムネイルキャッシュを削除",
+        (Language::SimplifiedChinese, "已清除縮圖暫存檔") => "已清除缩略图缓存",
+        (Language::English, "已清除縮圖暫存檔") => "Thumbnail cache cleared",
+        (Language::Japanese, "已清除縮圖暫存檔") => "サムネイルキャッシュを削除しました",
+        (Language::SimplifiedChinese, "清除縮圖暫存檔失敗") => "清除缩略图缓存失败",
+        (Language::English, "清除縮圖暫存檔失敗") => "Failed to clear thumbnail cache",
+        (Language::Japanese, "清除縮圖暫存檔失敗") => {
+            "サムネイルキャッシュを削除できませんでした"
+        }
+        (Language::SimplifiedChinese, "開啟資料夾…") => "打开文件夹…",
+        (Language::English, "開啟資料夾…") => "Open Folder…",
+        (Language::Japanese, "開啟資料夾…") => "フォルダーを開く…",
+        (Language::SimplifiedChinese, "重新整理  (F5)") => "刷新  (F5)",
+        (Language::English, "重新整理  (F5)") => "Refresh  (F5)",
+        (Language::Japanese, "重新整理  (F5)") => "更新  (F5)",
+        (Language::SimplifiedChinese, "清除閱覽紀錄與上次位置") => {
+            "清除阅读记录和上次位置"
+        }
+        (Language::English, "清除閱覽紀錄與上次位置") => {
+            "Clear Reading History and Last Location"
+        }
+        (Language::Japanese, "清除閱覽紀錄與上次位置") => "閲覧履歴と前回の場所を消去",
+        (Language::SimplifiedChinese, "關閉並回到縮圖  (Esc)") => "关闭并返回缩略图  (Esc)",
+        (Language::English, "關閉並回到縮圖  (Esc)") => {
+            "Close and Return to Thumbnails  (Esc)"
+        }
+        (Language::Japanese, "關閉並回到縮圖  (Esc)") => "閉じてサムネイルに戻る  (Esc)",
+        (Language::SimplifiedChinese, "離開") => "退出",
+        (Language::English, "離開") => "Exit",
+        (Language::Japanese, "離開") => "終了",
+        (Language::SimplifiedChinese, "播放") => "播放",
+        (Language::English, "播放") => "Play",
+        (Language::Japanese, "播放") => "再生",
+        (Language::SimplifiedChinese, "逆向播放") => "反向播放",
+        (Language::English, "逆向播放") => "Play in Reverse",
+        (Language::Japanese, "逆向播放") => "逆方向に再生",
+        (Language::SimplifiedChinese, "停止") => "停止",
+        (Language::English, "停止") => "Stop",
+        (Language::Japanese, "停止") => "停止",
+        (Language::SimplifiedChinese, "播放設定…") => "播放设置…",
+        (Language::English, "播放設定…") => "Slideshow Settings…",
+        (Language::Japanese, "播放設定…") => "再生設定…",
+        (Language::SimplifiedChinese, "顯示側邊欄") => "显示侧边栏",
+        (Language::English, "顯示側邊欄") => "Show Sidebar",
+        (Language::Japanese, "顯示側邊欄") => "サイドバーを表示",
+        (Language::SimplifiedChinese, "雙頁並排  (S)") => "双页并排  (S)",
+        (Language::English, "雙頁並排  (S)") => "Two-page Spread  (S)",
+        (Language::Japanese, "雙頁並排  (S)") => "見開き表示  (S)",
+        (Language::SimplifiedChinese, "封面單獨顯示  (C)") => "封面单独显示  (C)",
+        (Language::English, "封面單獨顯示  (C)") => "Show Cover Alone  (C)",
+        (Language::Japanese, "封面單獨顯示  (C)") => "表紙を単独表示  (C)",
+        (Language::SimplifiedChinese, "雙頁由右至左排列  (R)") => "双页从右向左排列  (R)",
+        (Language::English, "雙頁由右至左排列  (R)") => "Right-to-left Spread  (R)",
+        (Language::Japanese, "雙頁由右至左排列  (R)") => "見開きを右から左に配置  (R)",
+        (Language::SimplifiedChinese, "全螢幕  (F11)") => "全屏  (F11)",
+        (Language::English, "全螢幕  (F11)") => "Fullscreen  (F11)",
+        (Language::Japanese, "全螢幕  (F11)") => "全画面表示  (F11)",
+        (Language::SimplifiedChinese, "符合視窗  (1)") => "适合窗口  (1)",
+        (Language::English, "符合視窗  (1)") => "Fit to Window  (1)",
+        (Language::Japanese, "符合視窗  (1)") => "ウィンドウに合わせる  (1)",
+        (Language::SimplifiedChinese, "符合寬度  (2)") => "适合宽度  (2)",
+        (Language::English, "符合寬度  (2)") => "Fit Width  (2)",
+        (Language::Japanese, "符合寬度  (2)") => "幅に合わせる  (2)",
+        (Language::SimplifiedChinese, "原始大小  (3)") => "原始大小  (3)",
+        (Language::English, "原始大小  (3)") => "Original Size  (3)",
+        (Language::Japanese, "原始大小  (3)") => "原寸大  (3)",
+        (Language::SimplifiedChinese, "依檔名") => "按文件名",
+        (Language::English, "依檔名") => "By Name",
+        (Language::Japanese, "依檔名") => "名前順",
+        (Language::SimplifiedChinese, "依類型") => "按类型",
+        (Language::English, "依類型") => "By Type",
+        (Language::Japanese, "依類型") => "種類順",
+        (Language::SimplifiedChinese, "依修改日期") => "按修改日期",
+        (Language::English, "依修改日期") => "By Modified Date",
+        (Language::Japanese, "依修改日期") => "更新日時順",
+        (Language::SimplifiedChinese, "依檔案大小") => "按文件大小",
+        (Language::English, "依檔案大小") => "By File Size",
+        (Language::Japanese, "依檔案大小") => "ファイルサイズ順",
+        (Language::SimplifiedChinese, "遞增") => "升序",
+        (Language::English, "遞增") => "Ascending",
+        (Language::Japanese, "遞增") => "昇順",
+        (Language::SimplifiedChinese, "遞減") => "降序",
+        (Language::English, "遞減") => "Descending",
+        (Language::Japanese, "遞減") => "降順",
+        (Language::SimplifiedChinese, "自動播放設定") => "自动播放设置",
+        (Language::English, "自動播放設定") => "Slideshow Settings",
+        (Language::Japanese, "自動播放設定") => "自動再生設定",
+        (Language::SimplifiedChinese, "每張圖片切換間隔（秒）") => {
+            "每张图片切换间隔（秒）"
+        }
+        (Language::English, "每張圖片切換間隔（秒）") => "Interval per image (seconds)",
+        (Language::Japanese, "每張圖片切換間隔（秒）") => "画像の切り替え間隔（秒）",
+        (Language::SimplifiedChinese, "套用") => "应用",
+        (Language::English, "套用") => "Apply",
+        (Language::Japanese, "套用") => "適用",
+        (Language::SimplifiedChinese, "取消") => "取消",
+        (Language::English, "取消") => "Cancel",
+        (Language::Japanese, "取消") => "キャンセル",
+        (Language::SimplifiedChinese, "樹狀資料夾") => "文件夹树",
+        (Language::English, "樹狀資料夾") => "Folder Tree",
+        (Language::Japanese, "樹狀資料夾") => "フォルダーツリー",
+        (Language::SimplifiedChinese, "載入中…") => "正在加载…",
+        (Language::English, "載入中…") => "Loading…",
+        (Language::Japanese, "載入中…") => "読み込み中…",
+        (Language::SimplifiedChinese, "縮圖大小") => "缩略图大小",
+        (Language::English, "縮圖大小") => "Thumbnail Size",
+        (Language::Japanese, "縮圖大小") => "サムネイルサイズ",
+        (Language::SimplifiedChinese, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
+            "此文件夹中没有受支持的图片或压缩文件"
+        }
+        (Language::English, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
+            "No supported images or archives in this folder"
+        }
+        (Language::Japanese, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
+            "このフォルダーに対応する画像や圧縮ファイルはありません"
+        }
+        (Language::SimplifiedChinese, "搜尋檔案…") => "搜索文件…",
+        (Language::English, "搜尋檔案…") => "Search files…",
+        (Language::Japanese, "搜尋檔案…") => "ファイルを検索…",
+        (Language::SimplifiedChinese, "壓縮檔內容（點選跳到該頁）") => {
+            "压缩文件内容（点击跳到该页）"
+        }
+        (Language::English, "壓縮檔內容（點選跳到該頁）") => {
+            "Archive contents (select to jump to page)"
+        }
+        (Language::Japanese, "壓縮檔內容（點選跳到該頁）") => {
+            "圧縮ファイルの内容（クリックしてページへ移動）"
+        }
+        (Language::SimplifiedChinese, "上一個檔案 / 資料夾") => "上一个文件 / 文件夹",
+        (Language::English, "上一個檔案 / 資料夾") => "Previous file / folder",
+        (Language::Japanese, "上一個檔案 / 資料夾") => "前のファイル / フォルダー",
+        (Language::SimplifiedChinese, "下一個檔案 / 資料夾") => "下一个文件 / 文件夹",
+        (Language::English, "下一個檔案 / 資料夾") => "Next file / folder",
+        (Language::Japanese, "下一個檔案 / 資料夾") => "次のファイル / フォルダー",
+        (Language::SimplifiedChinese, "上一個資料夾") => "上一个文件夹",
+        (Language::English, "上一個資料夾") => "Previous folder",
+        (Language::Japanese, "上一個資料夾") => "前のフォルダー",
+        (Language::SimplifiedChinese, "下一個資料夾") => "下一个文件夹",
+        (Language::English, "下一個資料夾") => "Next folder",
+        (Language::Japanese, "下一個資料夾") => "次のフォルダー",
+        (Language::SimplifiedChinese, "已經是最後一個，沒有下一個資料夾了") => {
+            "已经是最后一个，没有下一个文件夹了"
+        }
+        (Language::English, "已經是最後一個，沒有下一個資料夾了") => {
+            "This is the last folder; there is no next folder"
+        }
+        (Language::Japanese, "已經是最後一個，沒有下一個資料夾了") => {
+            "最後のフォルダーです。次のフォルダーはありません"
+        }
+        (Language::SimplifiedChinese, "已經是第一個，沒有上一個資料夾了") => {
+            "已经是第一个，没有上一个文件夹了"
+        }
+        (Language::English, "已經是第一個，沒有上一個資料夾了") => {
+            "This is the first folder; there is no previous folder"
+        }
+        (Language::Japanese, "已經是第一個，沒有上一個資料夾了") => {
+            "最初のフォルダーです。前のフォルダーはありません"
+        }
+        (Language::SimplifiedChinese, "已略過無法讀取的壓縮檔項目") => {
+            "已跳过无法读取的压缩文件项目"
+        }
+        (Language::English, "已略過無法讀取的壓縮檔項目") => {
+            "Skipped unreadable archive entries"
+        }
+        (Language::Japanese, "已略過無法讀取的壓縮檔項目") => {
+            "読み取れない圧縮ファイル内の項目をスキップしました"
+        }
+        (Language::SimplifiedChinese, "名稱") => "名称",
+        (Language::English, "名稱") => "Name",
+        (Language::Japanese, "名稱") => "名前",
+        (Language::SimplifiedChinese, "類型") => "类型",
+        (Language::English, "類型") => "Type",
+        (Language::Japanese, "類型") => "種類",
+        (Language::SimplifiedChinese, "日期") => "日期",
+        (Language::English, "日期") => "Date",
+        (Language::Japanese, "日期") => "日付",
+        (Language::SimplifiedChinese, "資料夾") => "文件夹",
+        (Language::English, "資料夾") => "Folder",
+        (Language::Japanese, "資料夾") => "フォルダー",
+        (Language::SimplifiedChinese, "壓縮檔") => "压缩文件",
+        (Language::English, "壓縮檔") => "Archive",
+        (Language::Japanese, "壓縮檔") => "圧縮ファイル",
+        (Language::SimplifiedChinese, "關閉，回到縮圖") => "关闭，返回缩略图",
+        (Language::English, "關閉，回到縮圖") => "Close and return to thumbnails",
+        (Language::Japanese, "關閉，回到縮圖") => "閉じてサムネイルに戻る",
+        (Language::SimplifiedChinese, "沒有可顯示的畫格") => "没有可显示的帧",
+        (Language::English, "沒有可顯示的畫格") => "No displayable frames",
+        (Language::Japanese, "沒有可顯示的畫格") => "表示可能なフレームがありません",
+        (Language::SimplifiedChinese, "尚未開啟任何檔案") => "尚未打开任何文件",
+        (Language::English, "尚未開啟任何檔案") => "No file is open",
+        (Language::Japanese, "尚未開啟任何檔案") => "ファイルが開かれていません",
+        (Language::SimplifiedChinese, "背景解碼執行緒已停止") => "后台解码线程已停止",
+        (Language::English, "背景解碼執行緒已停止") => "Background decoder has stopped",
+        (Language::Japanese, "背景解碼執行緒已停止") => {
+            "バックグラウンドデコーダーが停止しました"
+        }
+        (Language::SimplifiedChinese, "已經是最後一個，沒有下一個檔案 / 資料夾了") => {
+            "已经是最后一个，没有下一个文件/文件夹"
+        }
+        (Language::English, "已經是最後一個，沒有下一個檔案 / 資料夾了") => {
+            "This is the last item; there is no next file or folder"
+        }
+        (Language::Japanese, "已經是最後一個，沒有下一個檔案 / 資料夾了") => {
+            "最後の項目です。次のファイルまたはフォルダーはありません"
+        }
+        (Language::SimplifiedChinese, "已經是第一個，沒有上一個檔案 / 資料夾了") => {
+            "已经是第一个，没有上一个文件/文件夹"
+        }
+        (Language::English, "已經是第一個，沒有上一個檔案 / 資料夾了") => {
+            "This is the first item; there is no previous file or folder"
+        }
+        (Language::Japanese, "已經是第一個，沒有上一個檔案 / 資料夾了") => {
+            "最初の項目です。前のファイルまたはフォルダーはありません"
+        }
+        (Language::SimplifiedChinese, "遞增 ▲") => "升序 ▲",
+        (Language::English, "遞增 ▲") => "Ascending ▲",
+        (Language::Japanese, "遞增 ▲") => "昇順 ▲",
+        (Language::SimplifiedChinese, "遞減 ▼") => "降序 ▼",
+        (Language::English, "遞減 ▼") => "Descending ▼",
+        (Language::Japanese, "遞減 ▼") => "降順 ▼",
+        (Language::SimplifiedChinese, "個項目") => "个项目",
+        (Language::English, "個項目") => "items",
+        (Language::Japanese, "個項目") => "項目",
+        (Language::SimplifiedChinese, "檔案太大，已略過") => "文件过大，已跳过",
+        (Language::English, "檔案太大，已略過") => "File is too large and was skipped",
+        (Language::Japanese, "檔案太大，已略過") => {
+            "ファイルが大きすぎるためスキップしました"
+        }
+        (Language::SimplifiedChinese, "已取消") => "已取消",
+        (Language::English, "已取消") => "Cancelled",
+        (Language::Japanese, "已取消") => "キャンセルしました",
+        (Language::SimplifiedChinese, "壓縮檔解壓縮總量超過安全上限，已停止") => {
+            "压缩文件解压总量超过安全上限，已停止"
+        }
+        (Language::English, "壓縮檔解壓縮總量超過安全上限，已停止") => {
+            "Archive extraction exceeded the safety limit and was stopped"
+        }
+        (Language::Japanese, "壓縮檔解壓縮總量超過安全上限，已停止") => {
+            "圧縮ファイルの展開量が上限を超えたため停止しました"
+        }
+        (Language::SimplifiedChinese, "壓縮檔的單一項目超過安全上限，已停止") => {
+            "压缩文件中的单个项目超过安全上限，已停止"
+        }
+        (Language::English, "壓縮檔的單一項目超過安全上限，已停止") => {
+            "A single archive entry exceeded the safety limit and was stopped"
+        }
+        (Language::Japanese, "壓縮檔的單一項目超過安全上限，已停止") => {
+            "圧縮ファイル内の項目が上限を超えたため停止しました"
+        }
+        (Language::SimplifiedChinese, "壓縮檔內的圖片數量太多，已停止") => {
+            "压缩文件中的图片数量过多，已停止"
+        }
+        (Language::English, "壓縮檔內的圖片數量太多，已停止") => {
+            "Archive contains too many images and was stopped"
+        }
+        (Language::Japanese, "壓縮檔內的圖片數量太多，已停止") => {
+            "圧縮ファイル内の画像が多すぎるため停止しました"
+        }
+        (Language::SimplifiedChinese, "壓縮檔解壓縮後太大，已停止") => {
+            "压缩文件解压后过大，已停止"
+        }
+        (Language::English, "壓縮檔解壓縮後太大，已停止") => {
+            "Extracted archive data is too large and was stopped"
+        }
+        (Language::Japanese, "壓縮檔解壓縮後太大，已停止") => {
+            "展開後の圧縮ファイルが大きすぎるため停止しました"
+        }
+        (Language::SimplifiedChinese, "壓縮檔項目數超過安全上限，已停止") => {
+            "压缩文件项目数超过安全上限，已停止"
+        }
+        (Language::English, "壓縮檔項目數超過安全上限，已停止") => {
+            "Archive has too many entries and was stopped"
+        }
+        (Language::Japanese, "壓縮檔項目數超過安全上限，已停止") => {
+            "圧縮ファイルの項目数が上限を超えたため停止しました"
+        }
+        (Language::SimplifiedChinese, "壓縮檔圖片數量超過安全上限，已停止") => {
+            "压缩文件图片数量超过安全上限，已停止"
+        }
+        (Language::English, "壓縮檔圖片數量超過安全上限，已停止") => {
+            "Archive image count exceeded the safety limit and was stopped"
+        }
+        (Language::Japanese, "壓縮檔圖片數量超過安全上限，已停止") => {
+            "圧縮ファイル内の画像数が上限を超えたため停止しました"
+        }
+        (Language::SimplifiedChinese, "圖片檔案損毀，解碼時發生錯誤") => {
+            "图片文件损坏，解码时发生错误"
+        }
+        (Language::English, "圖片檔案損毀，解碼時發生錯誤") => {
+            "Image is damaged; a decoding error occurred"
+        }
+        (Language::Japanese, "圖片檔案損毀，解碼時發生錯誤") => {
+            "画像が破損しているため、デコード中にエラーが発生しました"
+        }
+        (Language::SimplifiedChinese, "這個資料夾裡沒有支援的圖片") => {
+            "此文件夹中没有受支持的图片"
+        }
+        (Language::English, "這個資料夾裡沒有支援的圖片") => {
+            "No supported images in this folder"
+        }
+        (Language::Japanese, "這個資料夾裡沒有支援的圖片") => {
+            "このフォルダーに対応する画像はありません"
+        }
+        (Language::SimplifiedChinese, "這個壓縮檔裡沒有支援的圖片") => {
+            "此压缩文件中没有受支持的图片"
+        }
+        (Language::English, "這個壓縮檔裡沒有支援的圖片") => {
+            "No supported images in this archive"
+        }
+        (Language::Japanese, "這個壓縮檔裡沒有支援的圖片") => {
+            "この圧縮ファイルに対応する画像はありません"
+        }
+        (Language::SimplifiedChinese, "目前不支援這種壓縮格式，請先轉成 ZIP / CBZ") => {
+            "暂不支持此压缩格式，请先转换为 ZIP / CBZ"
+        }
+        (Language::English, "目前不支援這種壓縮格式，請先轉成 ZIP / CBZ") => {
+            "This archive format is not supported. Convert it to ZIP / CBZ first"
+        }
+        (Language::Japanese, "目前不支援這種壓縮格式，請先轉成 ZIP / CBZ") => {
+            "この圧縮形式には対応していません。ZIP / CBZ に変換してください"
+        }
+        (Language::SimplifiedChinese, "不支援的檔案格式") => "不支持的文件格式",
+        (Language::English, "不支援的檔案格式") => "Unsupported file format",
+        (Language::Japanese, "不支援的檔案格式") => "未対応のファイル形式です",
+        (Language::SimplifiedChinese, "這個檔案解壓縮後太大，已略過") => {
+            "此文件解压后过大，已跳过"
+        }
+        (Language::English, "這個檔案解壓縮後太大，已略過") => {
+            "File is too large after extraction and was skipped"
+        }
+        (Language::Japanese, "這個檔案解壓縮後太大，已略過") => {
+            "展開後のファイルが大きすぎるためスキップしました"
+        }
+        (Language::SimplifiedChinese, "內部錯誤：暫存資料夾不存在") => {
+            "内部错误：临时文件夹不存在"
+        }
+        (Language::English, "內部錯誤：暫存資料夾不存在") => {
+            "Internal error: temporary folder is missing"
+        }
+        (Language::Japanese, "內部錯誤：暫存資料夾不存在") => {
+            "内部エラー：一時フォルダーがありません"
+        }
+        (Language::SimplifiedChinese, "已清除閱覽紀錄與上次位置") => {
+            "已清除阅读记录和上次位置"
+        }
+        (Language::English, "已清除閱覽紀錄與上次位置") => {
+            "Reading history and last location cleared"
+        }
+        (Language::Japanese, "已清除閱覽紀錄與上次位置") => {
+            "閲覧履歴と前回の場所を消去しました"
+        }
+        (Language::SimplifiedChinese, "解壓縮時發生內部錯誤（檔案可能已損毀）") => {
+            "解压时发生内部错误（文件可能已损坏）"
+        }
+        (Language::English, "解壓縮時發生內部錯誤（檔案可能已損毀）") => {
+            "Internal error during extraction (the file may be damaged)"
+        }
+        (Language::Japanese, "解壓縮時發生內部錯誤（檔案可能已損毀）") => {
+            "展開中に内部エラーが発生しました（ファイルが破損している可能性があります）"
+        }
+        (Language::SimplifiedChinese, "解壓縮程序意外中止") => "解压程序意外中止",
+        (Language::English, "解壓縮程序意外中止") => {
+            "The extraction process stopped unexpectedly"
+        }
+        (Language::Japanese, "解壓縮程序意外中止") => "展開処理が予期せず停止しました",
+        (Language::SimplifiedChinese, "暫停") => "暂停",
+        (Language::English, "暫停") => "Pause",
+        (Language::Japanese, "暫停") => "一時停止",
+        (Language::SimplifiedChinese, "繼續") => "继续",
+        (Language::English, "繼續") => "Resume",
+        (Language::Japanese, "繼續") => "再開",
+        (Language::SimplifiedChinese, "音量") => "音量",
+        (Language::English, "音量") => "Volume",
+        (Language::Japanese, "音量") => "音量",
+        (Language::SimplifiedChinese, "切換局部放大鏡（中鍵）") => {
+            "切换局部放大镜（中键）"
+        }
+        (Language::English, "切換局部放大鏡（中鍵）") => {
+            "Toggle magnifier (middle mouse button)"
+        }
+        (Language::Japanese, "切換局部放大鏡（中鍵）") => {
+            "部分拡大鏡を切り替え（マウス中ボタン）"
+        }
+        (Language::SimplifiedChinese, "請輸入 0.05 到 3600 秒的數字") => {
+            "请输入 0.05 到 3600 秒之间的数字"
+        }
+        (Language::English, "請輸入 0.05 到 3600 秒的數字") => {
+            "Enter a number from 0.05 to 3600 seconds"
+        }
+        (Language::Japanese, "請輸入 0.05 到 3600 秒的數字") => {
+            "0.05～3600 秒の数値を入力してください"
+        }
+        (Language::SimplifiedChinese, "使用者資料夾") => "用户文件夹",
+        (Language::English, "使用者資料夾") => "User Folder",
+        (Language::Japanese, "使用者資料夾") => "ユーザーフォルダー",
+        (Language::SimplifiedChinese, "桌面") => "桌面",
+        (Language::English, "桌面") => "Desktop",
+        (Language::Japanese, "桌面") => "デスクトップ",
+        (Language::SimplifiedChinese, "下載") => "下载",
+        (Language::English, "下載") => "Downloads",
+        (Language::Japanese, "下載") => "ダウンロード",
+        (Language::SimplifiedChinese, "文件") => "文档",
+        (Language::English, "文件") => "Documents",
+        (Language::Japanese, "文件") => "ドキュメント",
+        (Language::SimplifiedChinese, "圖片") => "图片",
+        (Language::English, "圖片") => "Pictures",
+        (Language::Japanese, "圖片") => "画像",
+        (Language::SimplifiedChinese, "影片") => "视频",
+        (Language::English, "影片") => "Videos",
+        (Language::Japanese, "影片") => "ビデオ",
+        (Language::SimplifiedChinese, "音樂") => "音乐",
+        (Language::English, "音樂") => "Music",
+        (Language::Japanese, "音樂") => "ミュージック",
+        (Language::SimplifiedChinese, "漫畫 / 圖片") => "漫画 / 图片",
+        (Language::English, "漫畫 / 圖片") => "Manga / Images",
+        (Language::Japanese, "漫畫 / 圖片") => "漫画 / 画像",
+        (Language::SimplifiedChinese, "漫畫 / 圖片 / 影片") => "漫画 / 图片 / 视频",
+        (Language::English, "漫畫 / 圖片 / 影片") => "Manga / Images / Videos",
+        (Language::Japanese, "漫畫 / 圖片 / 影片") => "漫画 / 画像 / 動画",
+        (Language::SimplifiedChinese, "上一部影片") => "上一部视频",
+        (Language::English, "上一部影片") => "Previous video",
+        (Language::Japanese, "上一部影片") => "前の動画",
+        (Language::SimplifiedChinese, "下一部影片") => "下一部视频",
+        (Language::English, "下一部影片") => "Next video",
+        (Language::Japanese, "下一部影片") => "次の動画",
+        (Language::SimplifiedChinese, "已經是最後一部影片") => "已经是最后一部视频",
+        (Language::English, "已經是最後一部影片") => "This is the last video",
+        (Language::Japanese, "已經是最後一部影片") => "最後の動画です",
+        (Language::SimplifiedChinese, "已經是第一部影片") => "已经是第一部视频",
+        (Language::English, "已經是第一部影片") => "This is the first video",
+        (Language::Japanese, "已經是第一部影片") => "最初の動画です",
+        (Language::SimplifiedChinese, "無法開啟影片") => "无法打开视频",
+        (Language::English, "無法開啟影片") => "Could not open video",
+        (Language::Japanese, "無法開啟影片") => "動画を開けませんでした",
+        (Language::SimplifiedChinese, "影片已開啟，但音訊裝置初始化失敗") => {
+            "视频已打开，但音频设备初始化失败"
+        }
+        (Language::English, "影片已開啟，但音訊裝置初始化失敗") => {
+            "Video opened, but audio device initialization failed"
+        }
+        (Language::Japanese, "影片已開啟，但音訊裝置初始化失敗") => {
+            "動画を開きましたが、オーディオデバイスを初期化できません"
+        }
+        _ => traditional,
+    }
+}
+
+/// Translate application-generated status and error strings at the UI boundary.
+/// File paths and decoder/library details are retained verbatim.
+fn localize_message(language: Language, message: &str) -> String {
+    const EXACT: &[&str] = &[
+        "檔案太大，已略過",
+        "已取消",
+        "壓縮檔解壓縮總量超過安全上限，已停止",
+        "壓縮檔的單一項目超過安全上限，已停止",
+        "壓縮檔內的圖片數量太多，已停止",
+        "壓縮檔解壓縮後太大，已停止",
+        "壓縮檔項目數超過安全上限，已停止",
+        "壓縮檔圖片數量超過安全上限，已停止",
+        "圖片檔案損毀，解碼時發生錯誤",
+        "這個資料夾裡沒有支援的圖片",
+        "這個壓縮檔裡沒有支援的圖片",
+        "目前不支援這種壓縮格式，請先轉成 ZIP / CBZ",
+        "不支援的檔案格式",
+        "這個檔案解壓縮後太大，已略過",
+        "內部錯誤：暫存資料夾不存在",
+        "已經是最後一個，沒有下一個檔案 / 資料夾了",
+        "已經是第一個，沒有上一個檔案 / 資料夾了",
+        "已經是最後一個，沒有下一個資料夾了",
+        "已經是第一個，沒有上一個資料夾了",
+        "沒有可顯示的畫格",
+        "尚未開啟任何檔案",
+        "背景解碼執行緒已停止",
+        "解壓縮時發生內部錯誤（檔案可能已損毀）",
+        "解壓縮程序意外中止",
+        "已清除閱覽紀錄與上次位置",
+        "請輸入 0.05 到 3600 秒的數字",
+        "無法開啟影片",
+        "影片已開啟，但音訊裝置初始化失敗",
+        "已經是最後一部影片",
+        "已經是第一部影片",
+    ];
+    for key in EXACT {
+        if message == *key {
+            return tr(language, key).to_string();
+        }
+    }
+    for prefix in ["無法開啟影片：", "影片已開啟，但音訊裝置初始化失敗："] {
+        if let Some(detail) = message.strip_prefix(prefix) {
+            return format!("{}: {detail}", tr(language, prefix.trim_end_matches('：')));
+        }
+    }
+    if let Some(dimensions) = message.strip_prefix("圖片尺寸過大（") {
+        if let Some(dimensions) = dimensions.strip_suffix("），已略過") {
+            return match language {
+                Language::TraditionalChinese => format!("圖片尺寸過大（{dimensions}），已略過"),
+                Language::SimplifiedChinese => format!("图片尺寸过大（{dimensions}），已跳过"),
+                Language::English => {
+                    format!("Image dimensions are too large ({dimensions}); skipped")
+                }
+                Language::Japanese => {
+                    format!("画像サイズが大きすぎます（{dimensions}）。スキップしました")
+                }
+            };
+        }
+    }
+    if let Some(rest) = message.strip_prefix("第 ") {
+        if let Some((number, detail)) = rest.split_once(" 頁讀取失敗：") {
+            let detail = localize_message(language, detail);
+            return match language {
+                Language::TraditionalChinese => format!("第 {number} 頁讀取失敗：{detail}"),
+                Language::SimplifiedChinese => format!("第 {number} 页读取失败：{detail}"),
+                Language::English => format!("Failed to load page {number}: {detail}"),
+                Language::Japanese => {
+                    format!("{number} ページ目の読み込みに失敗しました：{detail}")
+                }
+            };
+        }
+    }
+    for (prefix, translated) in [
+        (
+            "無法建立暫存資料夾：",
+            [
+                "无法创建临时文件夹：",
+                "Cannot create temporary folder: ",
+                "一時フォルダーを作成できません：",
+            ],
+        ),
+        (
+            "寫入暫存檔失敗：",
+            [
+                "写入临时文件失败：",
+                "Failed to write temporary file: ",
+                "一時ファイルの書き込みに失敗しました：",
+            ],
+        ),
+        (
+            "無法讀取 7z：",
+            ["无法读取 7z：", "Cannot read 7z: ", "7z を読み込めません："],
+        ),
+        (
+            "解壓縮 7z 失敗：",
+            [
+                "解压 7z 失败：",
+                "Failed to extract 7z: ",
+                "7z の展開に失敗しました：",
+            ],
+        ),
+        (
+            "無法讀取 RAR：",
+            [
+                "无法读取 RAR：",
+                "Cannot read RAR: ",
+                "RAR を読み込めません：",
+            ],
+        ),
+        (
+            "讀取 RAR 失敗：",
+            [
+                "读取 RAR 失败：",
+                "Failed to read RAR: ",
+                "RAR の読み込みに失敗しました：",
+            ],
+        ),
+        (
+            "解壓縮 RAR 失敗：",
+            [
+                "解压 RAR 失败：",
+                "Failed to extract RAR: ",
+                "RAR の展開に失敗しました：",
+            ],
+        ),
+        (
+            "無法開啟檔案：",
+            [
+                "无法打开文件：",
+                "Cannot open file: ",
+                "ファイルを開けません：",
+            ],
+        ),
+        (
+            "無法讀取 ZIP：",
+            [
+                "无法读取 ZIP：",
+                "Cannot read ZIP: ",
+                "ZIP を読み込めません：",
+            ],
+        ),
+        (
+            "圖片尺寸過大（",
+            [
+                "图片尺寸过大（",
+                "Image dimensions are too large (",
+                "画像サイズが大きすぎます（",
+            ],
+        ),
+    ] {
+        if let Some(detail) = message.strip_prefix(prefix) {
+            let localized_prefix = match language {
+                Language::TraditionalChinese => prefix,
+                Language::SimplifiedChinese => translated[0],
+                Language::English => translated[1],
+                Language::Japanese => translated[2],
+            };
+            return format!("{localized_prefix}{detail}");
+        }
+    }
+    message.to_string()
+}
+
+#[derive(Default)]
+struct State {
+    last_dir: Option<String>,
+    pos: HashMap<String, usize>,
+    spread: Option<bool>,
+    rtl: Option<bool>,
+    cover_alone: Option<bool>,
+    fit: Option<Fit>,
+    sort_key: Option<SortKey>,
+    sort_asc: Option<bool>,
+    show_sidebar: Option<bool>,
+    tree_height: Option<f32>,
+    tree_expanded: HashSet<String>,
+    language: Language,
+    /// 影片音量（0.0～1.0）；換影片或重開程式後沿用
+    video_volume: Option<f32>,
+}
+
+fn state_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)?
+        .join("Library")
+        .join("Application Support");
+    #[cfg(not(target_os = "macos"))]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("RY_MangaReader").join("state.txt"))
+}
+
+fn write_state_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "settings path has no parent")
+    })?;
+    std::fs::create_dir_all(parent)?;
+
+    // Keep the temporary file beside the target so persist() cannot cross filesystems.
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let write_result = temporary
+        .write_all(contents)
+        .and_then(|()| temporary.as_file_mut().flush())
+        .and_then(|()| temporary.as_file().sync_all());
+    if let Err(error) = write_result {
+        if let Err(cleanup_error) = temporary.close() {
+            eprintln!(
+                "[settings] failed to remove temporary settings file after write failure: {cleanup_error}"
+            );
+        }
+        return Err(error);
+    }
+
+    let persisted = match temporary.persist(path) {
+        Ok(file) => file,
+        Err(error) => {
+            let persist_error = error.error;
+            if let Err(cleanup_error) = error.file.close() {
+                eprintln!(
+                    "[settings] failed to remove temporary settings file after replacement failure: {cleanup_error}"
+                );
+            }
+            return Err(persist_error);
+        }
+    };
+    drop(persisted);
+
+    // Persist the directory entry update on Unix after the atomic rename.
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+
+    Ok(())
+}
+
+impl State {
+    fn clear_reading_history(&mut self) {
+        self.pos.clear();
+        self.last_dir = None;
+        self.tree_expanded.clear();
+        self.save();
+    }
+
+    fn load() -> State {
+        let mut st = State::default();
+        let Some(path) = state_path() else { return st };
+        // 設定檔正常只有幾 KB；超過 4 MiB 視為損毀，直接忽略，避免被塞爆記憶體
+        if std::fs::metadata(&path)
+            .map(|m| m.len() > 4 << 20)
+            .unwrap_or(false)
+        {
+            return st;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return st;
+        };
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('\t') {
+                match k {
+                    "dir" => st.last_dir = Some(v.to_string()),
+                    "spread" => st.spread = v.parse().ok(),
+                    "rtl" => st.rtl = v.parse().ok(),
+                    "cover_alone" => st.cover_alone = v.parse().ok(),
+                    "fit" => {
+                        st.fit = match v {
+                            "window" => Some(Fit::Window),
+                            "width" => Some(Fit::Width),
+                            "original" => Some(Fit::Original),
+                            _ => None,
+                        }
+                    }
+                    "sort_key" => {
+                        st.sort_key = match v {
+                            "name" => Some(SortKey::Name),
+                            "type" => Some(SortKey::Type),
+                            "modified" => Some(SortKey::Modified),
+                            "size" => Some(SortKey::Size),
+                            _ => None,
+                        }
+                    }
+                    "sort_asc" => st.sort_asc = v.parse().ok(),
+                    "show_sidebar" => st.show_sidebar = v.parse().ok(),
+                    "tree_height" => {
+                        st.tree_height = v.parse::<f32>().ok().filter(|n| n.is_finite())
+                    }
+                    "tree_open" => {
+                        if st.tree_expanded.len() < 100_000 {
+                            st.tree_expanded.insert(v.to_string());
+                        }
+                    }
+                    "language" => st.language = Language::from_code(v),
+                    "video_volume" => {
+                        st.video_volume = v
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|n| n.is_finite())
+                            .map(|n| n.clamp(0.0, 1.0))
+                    }
+                    _ => {
+                        if let Ok(n) = k.parse::<usize>() {
+                            if st.pos.len() < 20_000 {
+                                st.pos.insert(v.to_string(), n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        st
+    }
+
+    fn save(&self) {
+        let Some(path) = state_path() else { return };
+        let mut out = String::new();
+        if let Some(d) = &self.last_dir {
+            out.push_str(&format!("dir\t{d}\n"));
+        }
+        if let Some(v) = self.spread {
+            out.push_str(&format!("spread\t{v}\n"));
+        }
+        if let Some(v) = self.rtl {
+            out.push_str(&format!("rtl\t{v}\n"));
+        }
+        if let Some(v) = self.cover_alone {
+            out.push_str(&format!("cover_alone\t{v}\n"));
+        }
+        if let Some(v) = self.fit {
+            let value = match v {
+                Fit::Window => "window",
+                Fit::Width => "width",
+                Fit::Original => "original",
+            };
+            out.push_str(&format!("fit\t{value}\n"));
+        }
+        if let Some(v) = self.sort_key {
+            let value = match v {
+                SortKey::Name => "name",
+                SortKey::Type => "type",
+                SortKey::Modified => "modified",
+                SortKey::Size => "size",
+            };
+            out.push_str(&format!("sort_key\t{value}\n"));
+        }
+        if let Some(v) = self.sort_asc {
+            out.push_str(&format!("sort_asc\t{v}\n"));
+        }
+        if let Some(v) = self.show_sidebar {
+            out.push_str(&format!("show_sidebar\t{v}\n"));
+        }
+        if let Some(v) = self.tree_height.filter(|n| n.is_finite()) {
+            out.push_str(&format!("tree_height\t{v}\n"));
+        }
+        let mut expanded: Vec<&String> = self.tree_expanded.iter().collect();
+        expanded.sort_unstable();
+        for path in expanded {
+            out.push_str(&format!("tree_open\t{path}\n"));
+        }
+        out.push_str(&format!("language\t{}\n", self.language.code()));
+        if let Some(v) = self.video_volume.filter(|n| n.is_finite()) {
+            out.push_str(&format!("video_volume\t{}\n", v.clamp(0.0, 1.0)));
+        }
+        for (path, page) in &self.pos {
+            out.push_str(&format!("{page}\t{path}\n"));
+        }
+        if let Err(error) = write_state_atomically(&path, out.as_bytes()) {
+            eprintln!("[settings] failed to save {}: {error}", path.display());
+        }
+    }
+}
+
+// ───────────────────────── 應用程式 ─────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    Window,
+    Width,
+    Original,
+}
+
+enum Nav {
+    Left,
+    Right,
+}
+
+/// 切換到相鄰來源時指定開啟頁面。
+#[derive(Clone, Copy)]
+enum NavStart {
+    First,
+}
+
+enum UiAction {
+    /// 開啟檔案（圖片 / 壓縮檔）
+    Open(PathBuf),
+    /// 切到某個資料夾的縮圖瀏覽
+    Browse(PathBuf),
+    /// 關閉目前開啟的檔案，回到縮圖
+    CloseBook,
+    /// 跳到目前檔案的第 N 頁（從 0 起算）
+    GotoPage(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Playback {
+    Stopped,
+    Forward,
+    Reverse,
+    PausedForward,
+    PausedReverse,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PlaybackKey {
+    book: Option<PathBuf>,
+    pages: Vec<usize>,
+    reverse: bool,
+    spread: bool,
+}
+
+struct Loading {
+    rx: Receiver<LoadMsg>,
+    path: PathBuf,
+    count: usize,
+    cancel: Arc<AtomicBool>,
+    finished: bool,
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        // 關閉這本書、或改開別的檔案時，通知背景的解壓縮工作中止
+        if !self.finished
+            && self
+                .path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        {
+            pdf_debug!("PDF_LOAD_CANCELLED file={}", pdf_file_name(&self.path));
+        }
+        self.cancel.store(true, SeqCst);
+    }
+}
+
+struct App {
+    // 閱讀
+    book: Option<Book>,
+    book_path: Option<PathBuf>,
+    page: usize,
+    cache: HashMap<usize, Slot>,
+    spread: bool,
+    rtl: bool,
+    cover_alone: bool,
+    fit: Fit,
+    fullscreen: bool,
+    status: String,
+    state: State,
+    saved_page: usize,
+    last_title: String,
+    last_scroll_page: usize,
+    loading: Option<Loading>,
+    pdf_cache: Arc<PdfParseCache>,
+    pdf_loader: PdfLoader,
+    // 瀏覽（資料夾樹 / 檔案清單 / 縮圖）
+    show_sidebar: bool,
+    browse_dir: Option<PathBuf>,
+    entries: Vec<FileEntry>,
+    sort: SortSpec,
+    tree_roots: Vec<TreeNode>,
+    thumbs: HashMap<PathBuf, Thumb>,
+    thumb_gen: Arc<AtomicU64>,
+    job_queue: Arc<JobQueue<ThumbJob>>,
+    res_rx: Receiver<ThumbResult>,
+    selected_thumb: Option<usize>,
+    search_query: String,
+    /// 壓縮檔內搜尋結果的快取：(搜尋字串, 書的代號, 符合的頁碼)
+    archive_filter: Option<(String, u64, Vec<usize>)>,
+    /// 「關於」視窗的磁碟縮圖快取統計：(更新時間, 檔案數, 大小)
+    about_stats: Option<(Instant, u64, usize, u64)>,
+    thumbnail_disk_cache: ThumbnailDiskCache,
+    magnifier_active: bool,
+    playback: Playback,
+    playback_interval: Duration,
+    playback_due: Option<Instant>,
+    playback_key: Option<PlaybackKey>,
+    playback_settings_open: bool,
+    playback_interval_text: String,
+    playback_error: Option<String>,
+    about_open: bool,
+    thumb_size: f32,
+    // 連續閱讀（自動切換上一個 / 下一個壓縮檔或資料夾）
+    nav_start: Option<NavStart>,
+    last_switch: Option<Instant>,
+    notice: Option<(String, Instant)>,
+    // GIF 動畫播放時鐘
+    anim_start: Instant,
+    anim_page: usize,
+    anim_started: bool,
+    // 縮圖鍵盤操作
+    thumb_cols: usize,
+    scroll_to_selected: bool,
+    // 左下檔案清單：上次已經捲動到哪一列（避免每幀都重設捲動位置）
+    list_seen: usize,
+    // 背景解碼頁面
+    page_tx: Sender<PageJob>,
+    page_rx: Receiver<PageResult>,
+    page_gen: Arc<AtomicU64>,
+    view_page: Arc<AtomicUsize>,
+    last_view: Vec<(egui::TextureHandle, egui::Vec2)>,
+    // 獨立影片播放器；不放進 Book，避免沿用圖片翻頁與動畫控制。
+    video_player: Option<egui_video::Player>,
+    audio_device: Option<egui_video::AudioDevice>,
+    egui_ctx: egui::Context,
+    video_seek_repeat: Option<(egui::Key, Instant)>,
+    /// 目前的影片音量（0.0～1.0）：開新影片時套用，使用者調整後會寫進設定檔
+    video_volume: f32,
+    // 延遲寫入閱讀進度（避免每翻一頁就寫一次硬碟）
+    save_due: Option<Instant>,
+}
+
+impl App {
+    fn start_playback(&mut self, reverse: bool) {
+        if self.book.is_none() {
+            return;
+        }
+        self.playback = if reverse {
+            Playback::Reverse
+        } else {
+            Playback::Forward
+        };
+        self.playback_due = None;
+        self.playback_key = None;
+        self.anim_start = Instant::now();
+        self.anim_page = self.page;
+        self.anim_started = false;
+    }
+
+    fn stop_playback(&mut self) {
+        self.playback = Playback::Stopped;
+        self.playback_due = None;
+        self.playback_key = None;
+    }
+
+    fn playback_button(&mut self) {
+        if self.book.is_none() {
+            return;
+        }
+        self.playback = match self.playback {
+            Playback::Forward => Playback::PausedForward,
+            Playback::Reverse => Playback::PausedReverse,
+            Playback::PausedForward => Playback::Forward,
+            Playback::PausedReverse => Playback::Reverse,
+            Playback::Stopped => Playback::Forward,
+        };
+        if matches!(self.playback, Playback::Forward | Playback::Reverse) {
+            self.playback_due = None;
+            self.playback_key = None;
+            self.anim_start = Instant::now();
+            self.anim_page = self.page;
+            self.anim_started = false;
+        } else {
+            self.playback_due = None;
+        }
+    }
+
+    /// 快速鍵 P（正向）/ Ctrl+P（反向）：每個方向各自在「播放 ⇄ 暫停」之間切換。
+    /// 目前是另一個方向（或已停止）時，直接改成這個方向開始播放。
+    fn playback_toggle(&mut self, reverse: bool) {
+        if self.book.is_none() {
+            return;
+        }
+        let (running, paused) = if reverse {
+            (Playback::Reverse, Playback::PausedReverse)
+        } else {
+            (Playback::Forward, Playback::PausedForward)
+        };
+        if self.playback == running {
+            self.playback = paused;
+            self.playback_due = None;
+        } else if self.playback == paused {
+            // 繼續播放：和按下「繼續」按鈕時一樣，重新計時
+            self.playback = running;
+            self.playback_due = None;
+            self.playback_key = None;
+            self.anim_start = Instant::now();
+            self.anim_page = self.page;
+            self.anim_started = false;
+        } else {
+            self.start_playback(reverse);
+        }
+    }
+
+    fn new(arg: Option<PathBuf>, ctx: egui::Context) -> App {
+        let state = State::load();
+        let spread = state.spread.unwrap_or(false);
+        let rtl = state.rtl.unwrap_or(true);
+        let cover_alone = state.cover_alone.unwrap_or(true);
+        let fit = state.fit.unwrap_or(Fit::Window);
+        let show_sidebar = state.show_sidebar.unwrap_or(true);
+        let video_volume = state.video_volume.unwrap_or(0.5).clamp(0.0, 1.0);
+        let sort = SortSpec {
+            key: state.sort_key.unwrap_or(SortKey::Name),
+            asc: state.sort_asc.unwrap_or(true),
+        };
+        let thumb_gen = Arc::new(AtomicU64::new(0));
+        let thumbnail_disk_cache = ThumbnailDiskCache::new();
+        let (job_queue, res_rx) =
+            spawn_thumb_workers(ctx.clone(), thumb_gen.clone(), thumbnail_disk_cache.clone());
+        let page_gen = Arc::new(AtomicU64::new(0));
+        let view_page = Arc::new(AtomicUsize::new(0));
+        let (page_tx, page_rx) =
+            spawn_page_workers(ctx.clone(), page_gen.clone(), view_page.clone());
+        let pdf_cache = Arc::new(PdfParseCache::new());
+        let pdf_loader = PdfLoader::new(pdf_cache.clone());
+        let audio_device = match egui_video::AudioDevice::new() {
+            Ok(device) => Some(device),
+            Err(error) => {
+                eprintln!("[audio] SDL initialization failed: {error}");
+                None
+            }
+        };
+        let start_dir = state
+            .last_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| known_folder(&["Pictures", "圖片"]))
+            .or_else(home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let mut app = App {
+            book: None,
+            book_path: None,
+            page: 0,
+            cache: HashMap::new(),
+            spread,
+            rtl,
+            cover_alone,
+            fit,
+            fullscreen: false,
+            status: String::new(),
+            state,
+            saved_page: usize::MAX,
+            last_title: String::new(),
+            last_scroll_page: usize::MAX,
+            loading: None,
+            pdf_cache,
+            pdf_loader,
+            show_sidebar,
+            browse_dir: None,
+            entries: Vec::new(),
+            sort,
+            tree_roots: tree_roots(),
+            thumbs: HashMap::new(),
+            thumb_gen,
+            job_queue,
+            res_rx,
+            selected_thumb: None,
+            search_query: String::new(),
+            archive_filter: None,
+            about_stats: None,
+            thumbnail_disk_cache,
+            magnifier_active: false,
+            playback: Playback::Stopped,
+            playback_interval: Duration::from_secs(1),
+            playback_due: None,
+            playback_key: None,
+            playback_settings_open: false,
+            playback_interval_text: "1.0".to_string(),
+            playback_error: None,
+            about_open: false,
+            thumb_size: 170.0,
+            nav_start: None,
+            last_switch: None,
+            notice: None,
+            anim_start: Instant::now(),
+            anim_page: usize::MAX,
+            anim_started: false,
+            thumb_cols: 1,
+            scroll_to_selected: false,
+            list_seen: usize::MAX,
+            page_tx,
+            page_rx,
+            page_gen,
+            view_page,
+            last_view: Vec::new(),
+            video_player: None,
+            audio_device,
+            egui_ctx: ctx,
+            video_seek_repeat: None,
+            video_volume,
+            save_due: None,
+        };
+        app.remember_preferences();
+        app.set_browse_dir(start_dir);
+        if let Some(p) = arg {
+            app.open_path(p);
+        }
+        app
+    }
+
+    fn book_len(&self) -> usize {
+        self.book.as_ref().map(|b| b.len()).unwrap_or(0)
+    }
+
+    fn open_video(&mut self, path: PathBuf) {
+        self.close_book();
+        if let Err(error) = ffmpeg::init() {
+            self.status = format!("無法開啟影片：{error}");
+            return;
+        }
+        let path_text = path.to_string_lossy().into_owned();
+        // [video-safety] 解碼器初始化時內部出錯也不要讓整個程式閃退
+        let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            egui_video::Player::new(&self.egui_ctx, &path_text)
+        }));
+        let created = match created {
+            Ok(result) => result,
+            Err(_) => {
+                self.status = "無法開啟影片：解碼器發生內部錯誤".to_string();
+                self.book_path = None;
+                return;
+            }
+        };
+        match created {
+            Ok(mut player) => {
+                if let Some(audio) = self.audio_device.as_mut() {
+                    if let Err(error) = player.add_audio(audio) {
+                        eprintln!("[audio] stream/decoder/resampler initialization failed: {error:#}");
+                        self.status = format!("影片已開啟，但音訊裝置初始化失敗：{error}");
+                    }
+                } else {
+                    self.status = "影片已開啟，但音訊裝置初始化失敗".to_string();
+                }
+                player.options.looping = false;
+                // 沿用上次調整的音量（預設 50%），不會因為換影片而重設
+                player.options.set_audio_volume(self.video_volume);
+                player.start();
+                self.video_player = Some(player);
+                self.book_path = Some(path);
+                self.page = 0;
+                self.saved_page = usize::MAX;
+                self.last_view.clear();
+                self.video_seek_repeat = None;
+            }
+            Err(error) => {
+                self.status = format!("無法開啟影片：{error}");
+                self.book_path = None;
+            }
+        }
+    }
+
+    fn seek_video_by(&mut self, delta_ms: i64) {
+        if let Some(player) = self.video_player.as_mut() {
+            if player.duration_ms > 0 {
+                let target = (player.elapsed_ms() + delta_ms).clamp(0, player.duration_ms);
+                player.seek(target as f32 / player.duration_ms as f32);
+            }
+        }
+    }
+
+    fn adjust_video_volume(&mut self, delta: f32) {
+        if let Some(player) = self.video_player.as_mut() {
+            let current = player.options.audio_volume.get();
+            player.options.set_audio_volume(current + delta);
+        }
+    }
+
+    fn toggle_video_playback(&mut self) {
+        if let Some(player) = self.video_player.as_mut() {
+            if player.player_state.get() == egui_video::PlayerState::Playing {
+                player.pause();
+            } else {
+                player.resume();
+            }
+        }
+    }
+
+    fn switch_video(&mut self, forward: bool) {
+        let Some(current) = self.book_path.clone() else {
+            return;
+        };
+        let Some(parent) = current.parent() else {
+            return;
+        };
+        let mut videos: Vec<FileEntry> = scan_dir(parent)
+            .into_iter()
+            .filter(|entry| entry.kind == EntryKind::Video)
+            .collect();
+        sort_entries(&mut videos, self.sort);
+        let Some(index) = videos.iter().position(|entry| entry.path == current) else {
+            return;
+        };
+        let target = if forward {
+            videos.get(index + 1)
+        } else {
+            index.checked_sub(1).and_then(|i| videos.get(i))
+        };
+        if let Some(target) = target {
+            self.open_video(target.path.clone());
+        } else {
+            self.notice = Some((
+                if forward {
+                    "已經是最後一部影片"
+                } else {
+                    "已經是第一部影片"
+                }
+                .to_string(),
+                Instant::now(),
+            ));
+        }
+    }
+
+    fn cache_usage_bytes(&self) -> u64 {
+        let pages = self
+            .cache
+            .values()
+            .map(|slot| match slot {
+                Slot::Ready(image) => image
+                    .frames
+                    .iter()
+                    .map(|(texture, _)| {
+                        let size = texture.size();
+                        size[0] as u64 * size[1] as u64 * 4
+                    })
+                    .sum::<u64>(),
+                _ => 0,
+            })
+            .sum::<u64>();
+        let thumbs = self
+            .thumbs
+            .values()
+            .map(|thumb| match thumb {
+                Thumb::Ready(texture) => {
+                    let size = texture.size();
+                    size[0] as u64 * size[1] as u64 * 4
+                }
+                _ => 0,
+            })
+            .sum::<u64>();
+        pages.saturating_add(thumbs)
+    }
+
+    // ── 瀏覽 ──
+
+    fn set_browse_dir(&mut self, dir: PathBuf) {
+        if self.browse_dir.as_ref() == Some(&dir) {
+            return;
+        }
+        self.thumb_gen.fetch_add(1, SeqCst);
+        self.job_queue.clear();
+        self.thumbs.clear();
+        self.selected_thumb = None;
+        self.entries = scan_dir(&dir);
+        sort_entries(&mut self.entries, self.sort);
+        self.state.last_dir = Some(dir.to_string_lossy().to_string());
+        self.state.save();
+        self.browse_dir = Some(dir);
+    }
+
+    fn refresh(&mut self) {
+        if let Some(d) = self.browse_dir.take() {
+            self.set_browse_dir(d);
+        }
+    }
+
+    fn close_book(&mut self) {
+        self.stop_playback();
+        // [video-safety] 內部出過錯的播放器，停止與釋放時也可能再出錯，所以都包起來
+        if let Some(player) = self.video_player.as_mut() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| player.stop()));
+        }
+        let old_player = self.video_player.take();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(old_player)));
+        self.video_seek_repeat = None;
+        // 回到縮圖時，讓剛剛看的那個檔案維持選取
+        let cur_name = match (&self.book, &self.book_path) {
+            (Some(Book::Folder { files }), _) => files
+                .get(self.page)
+                .and_then(|f| f.file_name())
+                .map(|n| n.to_string_lossy().to_string()),
+            (Some(_), Some(p)) | (None, Some(p)) => {
+                p.file_name().map(|n| n.to_string_lossy().to_string())
+            }
+            _ => None,
+        };
+        if let Some(name) = cur_name {
+            if let Some(i) = self.entries.iter().position(|e| e.name == name) {
+                self.selected_thumb = Some(i);
+            }
+        }
+        self.book = None;
+        self.book_path = None;
+        self.list_seen = usize::MAX;
+        self.loading = None;
+        self.reset_pages();
+        self.last_view.clear();
+        self.status.clear();
+        self.saved_page = usize::MAX;
+    }
+
+    fn browse_to(&mut self, dir: PathBuf) {
+        self.close_book();
+        self.set_browse_dir(dir);
+    }
+
+    /// 回到上一層資料夾的縮圖，並選取剛剛離開的那個資料夾
+    fn go_up_dir(&mut self) {
+        let Some(cur) = self.browse_dir.clone() else {
+            return;
+        };
+        let parent = match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => return, // 已經是最上層（磁碟根目錄）
+        };
+        let name = cur.file_name().map(|n| n.to_string_lossy().to_string());
+        self.browse_to(parent);
+        if let Some(name) = name {
+            if let Some(i) = self
+                .entries
+                .iter()
+                .position(|e| e.kind == EntryKind::Folder && e.name == name)
+            {
+                self.selected_thumb = Some(i);
+                self.scroll_to_selected = true;
+            }
+        }
+    }
+
+    /// 從檔案清單 / 縮圖開啟檔案
+    fn open_entry(&mut self, path: PathBuf) {
+        // 資料夾：進去瀏覽，不是當成一本書直接開
+        if path.is_dir() {
+            self.browse_to(path);
+            return;
+        }
+
+        // 同一個資料夾裡切換圖片：只換頁，不用重新讀取
+        if let (Some(Book::Folder { files }), Some(bp)) = (&self.book, &self.book_path) {
+            if path.parent() == Some(bp.as_path()) {
+                if let Some(pos) = files.iter().position(|f| f == &path) {
+                    self.page = pos;
+                    return;
+                }
+            }
+        }
+        self.open_path(path);
+    }
+
+    fn apply_sort(&mut self) {
+        // 排序可能改變目前頁面索引，讓自動播放重新以新順序完整計時。
+        self.playback_due = None;
+        self.playback_key = None;
+        sort_entries(&mut self.entries, self.sort);
+        self.selected_thumb = None;
+        // 開著資料夾時，頁面順序跟著排序走，並停留在原本那張
+        if let (Some(Book::Folder { files }), Some(dir)) =
+            (self.book.as_mut(), self.book_path.clone())
+        {
+            let cur = files.get(self.page).cloned();
+            if let Ok(new_files) = list_images(&dir, self.sort) {
+                let pos = cur
+                    .and_then(|c| new_files.iter().position(|f| f == &c))
+                    .unwrap_or(0);
+                *files = new_files;
+                self.page = pos;
+                self.reset_pages();
+            }
+        }
+    }
+
+    // ── 開啟 ──
+
+    fn open_path(&mut self, path: PathBuf) {
+        self.nav_start = None;
+        self.open_path_inner(path);
+    }
+
+    fn open_path_inner(&mut self, path: PathBuf) {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        {
+            self.open_video(path);
+            return;
+        }
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            self.start_open_pdf(path);
+            return;
+        }
+        // RAR / 7z：在背景執行緒解壓縮，視窗才不會卡住
+        if let Some(kind) = detect_archive(&path) {
+            if kind != ArcKind::Zip {
+                self.start_extract(path, kind);
+                return;
+            }
+        }
+        self.loading = None;
+        match Book::open(&path, self.sort) {
+            Ok((book, effective, start)) => self.install_book(book, effective, start),
+            Err(e) => {
+                self.nav_start = None;
+                self.status = e;
+            }
+        }
+    }
+
+    fn start_extract(&mut self, path: PathBuf, kind: ArcKind) {
+        let (tx, rx) = mpsc::channel();
+        let worker_path = path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                extract_archive(&worker_path, kind, Some(&tx), Some(&*worker_cancel))
+            }))
+            .unwrap_or_else(|_| Err("解壓縮時發生內部錯誤（檔案可能已損毀）".to_string()))
+            .map(|book| (book, worker_path.clone()));
+            // 如果使用者已經改開別的檔案，接收端已關閉，
+            // 這裡送不出去的 Book 會被丟棄並自動清掉暫存檔
+            let _ = tx.send(LoadMsg::Done(result));
+        });
+        self.loading = Some(Loading {
+            rx,
+            path,
+            count: 0,
+            cancel,
+            finished: false,
+        });
+        self.status.clear();
+    }
+
+    fn start_open_pdf(&mut self, path: PathBuf) {
+        // Replacing Loading cancels the previous UI request without blocking its
+        // non-cancellable parser worker.
+        self.loading = None;
+        #[cfg(debug_assertions)]
+        let cache_lookup_started = Instant::now();
+        let key = match pdf_cache_key(&path) {
+            Ok(key) => key,
+            Err(error) => {
+                self.nav_start = None;
+                self.status = format!("無法檢查 PDF 檔案：{error}");
+                return;
+            }
+        };
+        if let Some((pdf, page_count)) = self.pdf_cache.get(&key) {
+            pdf_debug!(
+                "PDF_CACHE_HIT file={} lookup_elapsed_ms={} skipped_Book::open=true",
+                pdf_file_name(&path),
+                cache_lookup_started.elapsed().as_millis()
+            );
+            self.install_book(Book::Pdf { pdf, page_count }, path, None);
+            return;
+        }
+        pdf_debug!(
+            "PDF_CACHE_MISS file={} lookup_elapsed_ms={}",
+            pdf_file_name(&path),
+            cache_lookup_started.elapsed().as_millis()
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let request = PdfLoadRequest {
+            path: path.clone(),
+            key,
+            cancel: cancel.clone(),
+            tx,
+        };
+        if !self.pdf_loader.submit(request) {
+            self.nav_start = None;
+            self.status = "PDF 背景載入佇列無法使用".to_string();
+            return;
+        }
+        self.loading = Some(Loading {
+            rx,
+            path,
+            count: 0,
+            cancel,
+            finished: false,
+        });
+        self.status.clear();
+    }
+
+    fn install_book(&mut self, book: Book, effective: PathBuf, start: Option<usize>) {
+        let len = book.len();
+        let skipped_entries = match &book {
+            Book::Zip {
+                skipped_entries, ..
+            } => *skipped_entries,
+            _ => 0,
+        };
+        let key = effective.to_string_lossy().to_string();
+        let page = match self.nav_start.take() {
+            Some(NavStart::First) => 0,
+            None => start
+                .or_else(|| self.state.pos.get(&key).copied())
+                .unwrap_or(0)
+                .min(len.saturating_sub(1)),
+        };
+        let dir = if effective.is_dir() {
+            effective.clone()
+        } else {
+            effective
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        self.reset_pages();
+        self.book = Some(book);
+        self.book_path = Some(effective);
+        self.page = page;
+        self.anim_page = usize::MAX;
+        self.anim_started = false;
+        self.anim_start = Instant::now();
+        self.playback_due = None;
+        self.playback_key = None;
+        self.saved_page = usize::MAX; // 強制存一次
+        self.status.clear();
+        self.notice = (skipped_entries > 0).then(|| {
+            (
+                format!(
+                    "{}: {}",
+                    tr(self.state.language, "已略過無法讀取的壓縮檔項目"),
+                    skipped_entries
+                ),
+                Instant::now(),
+            )
+        });
+        self.list_seen = usize::MAX;
+        self.set_browse_dir(dir);
+    }
+
+    fn poll_loading(&mut self, ctx: &egui::Context) {
+        let Some(l) = self.loading.as_mut() else {
+            return;
+        };
+        let mut finished: Option<Result<(Book, PathBuf), String>> = None;
+        loop {
+            match l.rx.try_recv() {
+                Ok(LoadMsg::Progress(n)) => l.count = n,
+                Ok(LoadMsg::Done(r)) => finished = Some(r),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // 背景執行緒已經結束卻沒有回報結果：不要一直卡在「解壓縮中」
+                    if finished.is_none() {
+                        finished = Some(Err("解壓縮程序意外中止".to_string()));
+                    }
+                    break;
+                }
+            }
+        }
+        match finished {
+            Some(r) => {
+                l.finished = true;
+                self.loading = None;
+                match r {
+                    Ok((book, path)) => self.install_book(book, path, None),
+                    Err(e) => {
+                        self.nav_start = None;
+                        self.status = e;
+                    }
+                }
+            }
+            None => ctx.request_repaint_after(Duration::from_millis(100)),
+        }
+    }
+
+    fn poll_thumbs(&mut self, ctx: &egui::Context) {
+        let cur = self.thumb_gen.load(SeqCst);
+        let mut got = 0;
+        loop {
+            if got >= 8 {
+                ctx.request_repaint(); // 還有的話，下一幀再處理
+                break;
+            }
+            match self.res_rx.try_recv() {
+                Ok(res) => {
+                    got += 1;
+                    if res.gen != cur {
+                        continue;
+                    }
+                    let thumb = match res.image {
+                        Some(img) => Thumb::Ready(ctx.load_texture(
+                            format!("thumb:{}", res.path.display()),
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        )),
+                        None => Thumb::Failed,
+                    };
+                    self.thumbs.insert(res.path, thumb);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn persist(&mut self) {
+        let key = match &self.book_path {
+            Some(p) => p.to_string_lossy().to_string(),
+            None => return,
+        };
+        self.state.pos.insert(key, self.page);
+        self.saved_page = self.page;
+        // 停止翻頁約 1 秒後才真的寫檔（結束程式時會立刻寫）
+        self.save_due = Some(Instant::now() + Duration::from_millis(1000));
+    }
+
+    fn remember_preferences(&mut self) {
+        self.state.spread = Some(self.spread);
+        self.state.rtl = Some(self.rtl);
+        self.state.cover_alone = Some(self.cover_alone);
+        self.state.fit = Some(self.fit);
+        self.state.sort_key = Some(self.sort.key);
+        self.state.sort_asc = Some(self.sort.asc);
+    }
+
+    // ── 閱讀 ──
+
+    fn reset_pages(&mut self) {
+        self.cache.clear();
+        self.page_gen.fetch_add(1, SeqCst); // 讓背景還在解的舊頁面作廢
+    }
+
+    /// 收下背景解碼完成的頁面，在這裡建立貼圖（每幀最多處理 4 頁，避免一次卡太久）
+    fn poll_pages(&mut self, ctx: &egui::Context) {
+        let cur = self.page_gen.load(SeqCst);
+        let mut handled = 0;
+        while handled < 4 {
+            let Ok(res) = self.page_rx.try_recv() else {
+                return;
+            };
+            handled += 1;
+            if res.gen != cur || !matches!(self.cache.get(&res.index), Some(Slot::Pending)) {
+                continue;
+            }
+            let index = res.index;
+            let slot = match res.frames {
+                Ok(frames) if !frames.is_empty() => {
+                    let frames: Vec<(egui::TextureHandle, Duration)> = frames
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, (img, delay))| {
+                            let tex = ctx.load_texture(
+                                format!("page{index}-{n}"),
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            (tex, delay)
+                        })
+                        .collect();
+                    let duration = frames.iter().map(|(_, delay)| *delay).sum();
+                    let bytes: usize = frames
+                        .iter()
+                        .map(|(t, _)| {
+                            let sz = t.size();
+                            sz[0] * sz[1] * 4
+                        })
+                        .sum();
+                    Slot::Ready(PageImage {
+                        frames,
+                        duration,
+                        bytes,
+                    })
+                }
+                Ok(_) => Slot::Failed("沒有可顯示的畫格".to_string()),
+                Err(e) => Slot::Failed(e),
+            };
+            self.cache.insert(index, slot);
+        }
+        ctx.request_repaint(); // 還有沒處理完的，下一幀繼續
+    }
+
+    /// 要求載入某一頁：讀檔與解碼都在背景執行緒進行
+    fn request_page(&mut self, i: usize) {
+        if self.cache.contains_key(&i) {
+            return;
+        }
+        let gen = self.page_gen.load(SeqCst);
+        let slot = match self.book.as_ref() {
+            None => Slot::Failed("尚未開啟任何檔案".to_string()),
+            Some(b) => match b.page_source(i, self.book_path.as_deref()) {
+                Ok(source) => {
+                    let job = PageJob {
+                        gen,
+                        index: i,
+                        source,
+                    };
+                    if self.page_tx.send(job).is_ok() {
+                        Slot::Pending
+                    } else {
+                        Slot::Failed("背景解碼執行緒已停止".to_string())
+                    }
+                }
+                Err(e) => Slot::Failed(e),
+            },
+        };
+        self.cache.insert(i, slot);
+    }
+
+    /// 目前快取中的頁面貼圖大約佔多少記憶體
+    fn cache_bytes(&self) -> usize {
+        self.cache
+            .values()
+            .map(|s| match s {
+                Slot::Ready(img) => img.bytes,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    fn page_size(&self, i: usize) -> Option<egui::Vec2> {
+        match self.cache.get(&i) {
+            Some(Slot::Ready(p)) => Some(p.size()),
+            _ => None,
+        }
+    }
+
+    /// 橫向頁面（寬 > 高）視為跨頁大圖，單獨顯示。還沒解碼完的頁面先當作一般頁面。
+    fn is_wide(&mut self, _ctx: &egui::Context, i: usize) -> bool {
+        self.request_page(i);
+        matches!(self.page_size(i), Some(s) if s.x > s.y)
+    }
+
+    /// 目前畫面上顯示哪幾頁（依閱讀順序，先看的在前）
+    fn visible_pages(&mut self, _ctx: &egui::Context) -> Vec<usize> {
+        let spread_enabled = self.spread;
+        let len = self.book_len();
+        if len == 0 {
+            return vec![];
+        }
+        // Keep a directly selected portrait page aligned to its spread. A
+        // landscape page remains independent, matching the reader's existing
+        // rule that wide artwork is displayed on its own.
+        let requested = self.page.min(len - 1);
+        self.request_page(requested);
+        let requested_is_wide = self.is_wide(_ctx, requested);
+        let candidate =
+            reader_layout::group_start(requested, len, spread_enabled, self.cover_alone);
+        let candidate_is_wide =
+            spread_enabled && candidate != requested && self.is_wide(_ctx, candidate);
+        let p = if spread_enabled && !requested_is_wide && !candidate_is_wide {
+            candidate
+        } else {
+            requested
+        };
+        self.page = p;
+        self.request_page(p);
+        if !spread_enabled || (self.cover_alone && p == 0) {
+            return vec![p];
+        }
+        // 這一頁還沒解碼完：先當單頁，好了再重新計算
+        let Some(sp) = self.page_size(p) else {
+            return vec![p];
+        };
+        if sp.x > sp.y {
+            return vec![p];
+        }
+        let group = reader_layout::group_pages(p, len, spread_enabled, self.cover_alone);
+        for &i in group.iter().skip(1) {
+            self.request_page(i);
+            // 橫向跨頁圖獨立顯示；解碼未完成時暫按一般頁面成組。
+            if matches!(self.page_size(i), Some(s) if s.x > s.y) {
+                return vec![p];
+            }
+        }
+        group
+    }
+
+    fn go_next(&mut self, ctx: &egui::Context) {
+        let n = self.visible_pages(ctx).len().max(1);
+        if self.page + n < self.book_len() {
+            self.page += n;
+        } else {
+            // 已經是最後一頁：切到下一個壓縮檔 / 資料夾
+            self.switch_book(true);
+        }
+    }
+
+    /// PageUp/PageDown move by content pages, then the display layer aligns the
+    /// destination to the relevant spread. Large jumps stay within this book.
+    fn jump_pages(&mut self, forward: bool, count: usize) {
+        let len = self.book_len();
+        if len == 0 {
+            return;
+        }
+        let last = len - 1;
+        self.page = if forward {
+            self.page.saturating_add(count).min(last)
+        } else {
+            self.page.saturating_sub(count)
+        };
+    }
+
+    fn go_prev(&mut self, ctx: &egui::Context) {
+        let p = self.page;
+        if p == 0 {
+            // 已經是第一頁：切到上一個壓縮檔 / 資料夾
+            self.switch_book(false);
+            return;
+        }
+        if !self.spread {
+            self.page = p - 1;
+            return;
+        }
+        let previous =
+            reader_layout::previous_group_start(p, self.book_len(), true, self.cover_alone);
+        if let Some(previous) = previous {
+            // Keep landscape pages as singleton groups. For portrait pages,
+            // use the same group calculation as display and direct selection.
+            if !self.is_wide(ctx, previous) && !self.is_wide(ctx, p - 1) {
+                self.page = previous;
+                return;
+            }
+        }
+        let pair_ok = p >= 2
+            && (p - 2 >= 1 || !self.cover_alone)
+            && !self.is_wide(ctx, p - 2)
+            && !self.is_wide(ctx, p - 1);
+        self.page = if pair_ok { p - 2 } else { p - 1 };
+    }
+
+    /// 和目前這本同層的所有「書」（依目前排序）：
+    /// 壓縮檔 → 同資料夾內的壓縮檔；資料夾 → 上層資料夾內的其他子資料夾
+    fn sibling_books(&self, cur: &Path) -> Vec<PathBuf> {
+        let parent = match cur.parent() {
+            Some(p) if p.as_os_str().is_empty() => Path::new("."),
+            Some(p) => p,
+            None => return Vec::new(),
+        };
+        if cur.is_dir() {
+            let Ok(rd) = std::fs::read_dir(parent) else {
+                return Vec::new();
+            };
+            let mut dirs: Vec<(String, SystemTime, PathBuf)> = rd
+                .flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !is_hidden(e))
+                .map(|e| {
+                    let modified = e
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(UNIX_EPOCH);
+                    (
+                        e.file_name().to_string_lossy().to_string(),
+                        modified,
+                        e.path(),
+                    )
+                })
+                .collect();
+            let spec = self.sort;
+            dirs.sort_by(|a, b| {
+                let ord = match spec.key {
+                    SortKey::Modified => a.1.cmp(&b.1).then_with(|| natural_cmp(&a.0, &b.0)),
+                    SortKey::Size => natural_cmp(&a.0, &b.0),
+                    _ => natural_cmp(&a.0, &b.0),
+                };
+                if spec.asc {
+                    ord
+                } else {
+                    ord.reverse()
+                }
+            });
+            dirs.into_iter().map(|d| d.2).collect()
+        } else {
+            let mut v: Vec<FileEntry> = scan_dir(parent)
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind,
+                        EntryKind::Archive | EntryKind::Pdf | EntryKind::Video
+                    )
+                })
+                .collect();
+            sort_entries(&mut v, self.sort);
+            v.into_iter().map(|e| e.path).collect()
+        }
+    }
+
+    /// 讀完一本再按下一頁 → 開下一本（從第一頁）；
+    /// 在第一頁按上一頁 → 開上一本（同樣從第一頁）。空書會自動跳過。
+    fn switch_book(&mut self, forward: bool) {
+        // 避免按住按鍵時連續跳過好幾本
+        if let Some(t) = self.last_switch {
+            if t.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+        }
+        self.last_switch = Some(Instant::now());
+
+        let Some(cur) = self.book_path.clone() else {
+            return;
+        };
+        let list = self.sibling_books(&cur);
+        let Some(pos) = list.iter().position(|p| p.file_name() == cur.file_name()) else {
+            return;
+        };
+        let candidates: Vec<PathBuf> = if forward {
+            list[pos + 1..].to_vec()
+        } else {
+            list[..pos].iter().rev().cloned().collect()
+        };
+        let start = NavStart::First;
+
+        for cand in candidates {
+            if cand
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+            {
+                self.open_video(cand);
+                return;
+            }
+            if cand
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            {
+                self.nav_start = Some(start);
+                self.start_open_pdf(cand);
+                return;
+            }
+            if let Some(kind) = detect_archive(&cand) {
+                if kind != ArcKind::Zip {
+                    // RAR / 7z 要在背景解壓縮，完成後才會切換
+                    self.nav_start = Some(start);
+                    self.start_extract(cand, kind);
+                    return;
+                }
+            }
+            if let Ok((book, effective, _)) = Book::open(&cand, self.sort) {
+                self.nav_start = Some(start);
+                self.install_book(book, effective, None);
+                return;
+            }
+        }
+
+        let msg = if forward {
+            "已經是最後一個，沒有下一個檔案 / 資料夾了"
+        } else {
+            "已經是第一個，沒有上一個檔案 / 資料夾了"
+        };
+        self.notice = Some((msg.to_string(), Instant::now()));
+    }
+
+    /// 在縮圖預覽模式下，切換到目前資料夾的上一個或下一個同層資料夾。
+    fn switch_browse_folder(&mut self, forward: bool) {
+        let Some(cur) = self.browse_dir.clone() else {
+            return;
+        };
+        let siblings = self.sibling_books(&cur);
+        let cur_name = cur.file_name();
+        let Some(pos) = siblings
+            .iter()
+            .position(|path| path == &cur || path.file_name() == cur_name)
+        else {
+            return;
+        };
+        let next = if forward {
+            siblings.get(pos + 1)
+        } else {
+            pos.checked_sub(1).and_then(|i| siblings.get(i))
+        };
+        if let Some(next) = next {
+            self.browse_to(next.clone());
+            self.scroll_to_selected = false;
+        } else {
+            let msg = if forward {
+                "已經是最後一個，沒有下一個資料夾了"
+            } else {
+                "已經是第一個，沒有上一個資料夾了"
+            };
+            self.notice = Some((msg.to_string(), Instant::now()));
+        }
+    }
+
+    fn go_first(&mut self) {
+        self.page = 0;
+    }
+
+    fn go_last(&mut self) {
+        self.page = self.book_len().saturating_sub(1);
+    }
+
+    // ── 右側：縮圖瀏覽 ──
+
+    fn thumbs_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+        let dir_text = self
+            .browse_dir
+            .as_ref()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(dir_text).color(egui::Color32::LIGHT_GRAY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Slider::new(&mut self.thumb_size, 100.0..=240.0).show_value(false));
+                ui.label(tr(self.state.language, "縮圖大小"));
+            });
+        });
+        ui.separator();
+
+        if self.entries.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.label(tr(
+                    self.state.language,
+                    "這個資料夾裡沒有支援的圖片或壓縮檔",
+                ));
+            });
+            return;
+        }
+
+        let cell_w = self.thumb_size + 24.0;
+        let box_h = self.thumb_size * 0.75;
+        let cell_h = box_h + 76.0;
+        let avail_w = ui.available_width();
+        let cols = ((avail_w / cell_w).floor() as usize).max(1);
+        self.thumb_cols = cols;
+        let n = self.entries.len();
+        let rows = n.div_ceil(cols);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        let mut visible: Vec<PathBuf> = Vec::new();
+        let mut new_jobs: Vec<ThumbJob> = Vec::new();
+
+        let previous_style = apply_page_scrollbar_style(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(avail_w, rows as f32 * cell_h),
+                    egui::Sense::hover(),
+                );
+                // 用鍵盤移動選取時，捲動到選到的那一格
+                if self.scroll_to_selected {
+                    self.scroll_to_selected = false;
+                    if let Some(sidx) = self.selected_thumb {
+                        let target = egui::Rect::from_min_size(
+                            rect.min
+                                + egui::vec2(
+                                    (sidx % cols) as f32 * cell_w,
+                                    (sidx / cols) as f32 * cell_h,
+                                ),
+                            egui::vec2(cell_w, cell_h),
+                        );
+                        ui.scroll_to_rect(target, None);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                let first = (viewport.min.y / cell_h).floor().max(0.0) as usize;
+                let last = ((viewport.max.y / cell_h).ceil().max(0.0) as usize).min(rows);
+                let painter = ui.painter().clone();
+                let mut expanded_label: Option<(usize, egui::Rect, String, EntryKind)> = None;
+
+                for row in first..last {
+                    for col in 0..cols {
+                        let idx = row * cols + col;
+                        if idx >= n {
+                            break;
+                        }
+                        let cell = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(col as f32 * cell_w, row as f32 * cell_h),
+                            egui::vec2(cell_w, cell_h),
+                        );
+                        let path = self.entries[idx].path.clone();
+
+                        // 第一次看到才請背景執行緒產生縮圖
+                        if !self.thumbs.contains_key(&path) {
+                            self.thumbs.insert(path.clone(), Thumb::Pending);
+                            new_jobs.push(ThumbJob {
+                                path: path.clone(),
+                                gen: self.thumb_gen.load(SeqCst),
+                            });
+                        }
+                        visible.push(path.clone());
+
+                        let resp =
+                            ui.interact(cell, ui.id().with(("thumb", idx)), egui::Sense::click());
+                        let selected = self.selected_thumb == Some(idx);
+                        if selected {
+                            painter.rect_filled(
+                                cell.shrink(2.0),
+                                4.0,
+                                egui::Color32::from_rgb(80, 80, 220),
+                            );
+                        } else if resp.hovered() {
+                            painter.rect_filled(
+                                cell.shrink(2.0),
+                                4.0,
+                                egui::Color32::from_gray(40),
+                            );
+                        }
+
+                        let area = egui::Rect::from_min_size(
+                            cell.min + egui::vec2(8.0, 6.0),
+                            egui::vec2(cell_w - 16.0, box_h),
+                        );
+                        let is_folder = self.entries[idx].kind == EntryKind::Folder;
+                        let img_area = if is_folder {
+                            // 資料夾：畫一個資料夾外框，裡面放第一張圖的縮圖
+                            let body = egui::Rect::from_min_max(
+                                area.min + egui::vec2(0.0, 14.0),
+                                area.max,
+                            );
+                            let tab = egui::Rect::from_min_size(
+                                area.min,
+                                egui::vec2(area.width() * 0.4, 20.0),
+                            );
+                            painter.rect_filled(tab, 4.0, egui::Color32::from_rgb(190, 150, 60));
+                            painter.rect_filled(body, 6.0, egui::Color32::from_rgb(220, 175, 70));
+                            body.shrink(8.0)
+                        } else {
+                            area
+                        };
+                        match self.thumbs.get(&path) {
+                            Some(Thumb::Ready(tex)) => {
+                                let ts = tex.size_vec2();
+                                let s = (img_area.width() / ts.x).min(img_area.height() / ts.y);
+                                let r = egui::Rect::from_center_size(img_area.center(), ts * s);
+                                painter.image(tex.id(), r, uv, egui::Color32::WHITE);
+                            }
+                            other => {
+                                if !is_folder {
+                                    painter.rect_filled(
+                                        area.shrink(4.0),
+                                        4.0,
+                                        egui::Color32::from_gray(32),
+                                    );
+                                    let label = match other {
+                                        Some(Thumb::Pending) => "…".to_string(),
+                                        _ => self.entries[idx].ext.to_uppercase(),
+                                    };
+                                    painter.text(
+                                        area.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        label,
+                                        egui::FontId::proportional(18.0),
+                                        egui::Color32::GRAY,
+                                    );
+                                }
+                            }
+                        }
+                        let label_rect = egui::Rect::from_min_max(
+                            egui::pos2(cell.left() + 5.0, area.bottom() + 4.0),
+                            egui::pos2(cell.right() - 5.0, cell.bottom() - 3.0),
+                        );
+                        let label = display_name(&self.entries[idx].name);
+                        let kind = self.entries[idx].kind;
+                        if self.selected_thumb == Some(idx) {
+                            expanded_label = Some((idx, label_rect, label, kind));
+                        } else {
+                            Self::paint_thumbnail_label(&painter, label_rect, &label, kind, false);
+                        }
+
+                        let clicked = resp.clicked();
+                        let dbl = resp.double_clicked();
+                        let entry = &self.entries[idx];
+                        let _ = resp.on_hover_ui(|ui| {
+                            ui.label(format_entry_info(entry));
+                        });
+                        if dbl {
+                            actions.push(UiAction::Open(path));
+                        } else if clicked {
+                            self.selected_thumb = if self.selected_thumb == Some(idx) {
+                                None
+                            } else {
+                                Some(idx)
+                            };
+                        }
+                    }
+                }
+
+                // 所有卡片完成繪製後再畫展開名稱，確保它能覆蓋相鄰縮圖。
+                if let Some((idx, label_rect, label, kind)) = expanded_label {
+                    let full = Self::thumbnail_name_galley(&painter, &label, cell_w, usize::MAX);
+                    let overlay_rect = egui::Rect::from_min_size(
+                        label_rect.min - egui::vec2(5.0, 4.0),
+                        egui::vec2(cell_w, full.size().y + 12.0),
+                    );
+                    painter.rect_filled(overlay_rect, 4.0, egui::Color32::from_rgb(80, 80, 220));
+                    Self::paint_thumbnail_label(
+                        &painter,
+                        overlay_rect.shrink2(egui::vec2(5.0, 6.0)),
+                        &label,
+                        kind,
+                        true,
+                    );
+                    let response = ui.interact(
+                        overlay_rect,
+                        ui.id().with(("expanded-thumb-name", idx)),
+                        egui::Sense::click(),
+                    );
+                    if response.clicked() {
+                        self.selected_thumb = None;
+                    }
+                }
+            });
+        restore_ui_style(ui, previous_style);
+
+        // 這一幀新要求的縮圖：越靠近畫面左上角的越先處理（佇列後進先出，所以倒著放入）
+        for job in new_jobs.into_iter().rev() {
+            for dropped in self.job_queue.push(job, THUMB_QUEUE_MAX) {
+                // 等太久被丟掉的，下次看到時再重新要求
+                self.thumbs.remove(&dropped.path);
+            }
+        }
+
+        if self.thumbs.len() > THUMB_CACHE_MAX {
+            let keep: HashSet<&PathBuf> = visible.iter().collect();
+            self.thumbs.retain(|k, _| keep.contains(k));
+        }
+    }
+
+    // ── 左側：檔案清單 ──
+
+    fn thumbnail_name_galley(
+        painter: &egui::Painter,
+        name: &str,
+        cell_width: f32,
+        max_rows: usize,
+    ) -> std::sync::Arc<egui::Galley> {
+        let font_id = egui::FontId::proportional(13.0);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            name,
+            0.0,
+            egui::TextFormat::simple(font_id, egui::Color32::WHITE),
+        );
+        job.halign = egui::Align::Center;
+        // 與標題框左右各留 5 px，再為第一行的圖示預留空間。
+        job.wrap.max_width = (cell_width - 56.0).max(20.0);
+        job.wrap.max_rows = max_rows;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        painter.layout_job(job)
+    }
+
+    fn paint_thumbnail_label(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        name: &str,
+        kind: EntryKind,
+        expanded: bool,
+    ) {
+        let icon_w = 20.0;
+        let gap = 3.0;
+        let font_id = egui::FontId::proportional(13.0);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            name,
+            0.0,
+            egui::TextFormat::simple(font_id, egui::Color32::WHITE),
+        );
+        job.halign = egui::Align::Center;
+        // 固定文字區寬度，避免長檔名或圖示伸出卡片。文字從標題框頂端開始。
+        job.wrap.max_width = (rect.width() - icon_w - gap * 2.0).max(20.0);
+        job.wrap.max_rows = if expanded { usize::MAX } else { 3 };
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        // Galley 以中心 X 對齊卡片，並向右移半個圖示寬度；這樣圖示可放在
+        // 第一行文字之前，同時整個「圖示 + 首行」仍留在卡片內。
+        let text_origin = egui::pos2(rect.center().x + (icon_w + gap) * 0.5, rect.top());
+        let first_row = galley.rows.first();
+        let first_row_left = first_row.map_or(0.0, |row| row.rect.left());
+        let first_row_center_y = first_row.map_or(9.0, |row| row.rect.center().y);
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                text_origin.x + first_row_left - gap - icon_w,
+                rect.top() + first_row_center_y - 9.0,
+            ),
+            egui::vec2(icon_w, 18.0),
+        );
+        Self::paint_file_type_icon(painter, icon_rect, kind);
+        painter.galley(text_origin, galley, egui::Color32::WHITE);
+    }
+
+    fn file_list_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+        ui.horizontal(|ui| {
+            let clear_width = if self.search_query.is_empty() {
+                0.0
+            } else {
+                ui.spacing().interact_size.x + ui.spacing().item_spacing.x
+            };
+            let search_width = (ui.available_width() - clear_width).max(48.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .id(egui::Id::new(SEARCH_BOX_ID))
+                    .hint_text(tr(self.state.language, "搜尋檔案…"))
+                    .desired_width(search_width)
+                    .clip_text(true),
+            );
+            if !self.search_query.is_empty() && ui.small_button("×").clicked() {
+                self.search_query.clear();
+            }
+        });
+        let in_archive = matches!(
+            self.book,
+            Some(Book::Zip { .. }) | Some(Book::Extracted { .. })
+        );
+        if in_archive {
+            ui.label(
+                egui::RichText::new(tr(self.state.language, "壓縮檔內容（點選跳到該頁）"))
+                    .color(egui::Color32::LIGHT_GRAY),
+            );
+            self.archive_list_ui(ui, actions);
+        } else {
+            self.dir_list_ui(ui, actions);
+        }
+    }
+
+    /// 以 Windows 檔案總管風格圖示呈現項目類型。
+    fn file_type_icon(ui: &mut egui::Ui, kind: EntryKind) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 18.0), egui::Sense::hover());
+        let p = ui.painter();
+        Self::paint_file_type_icon(p, rect, kind);
+    }
+
+    fn paint_file_type_icon(p: &egui::Painter, rect: egui::Rect, kind: EntryKind) {
+        let x = rect.left() + 1.0;
+        let y = rect.top() + 1.0;
+        let stroke = egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(105, 112, 122));
+
+        if kind == EntryKind::Folder {
+            let gold = egui::Color32::from_rgb(255, 197, 55);
+            p.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x + 1.0, y + 5.0),
+                    egui::pos2(x + 17.0, y + 15.0),
+                ),
+                1.5,
+                gold,
+            );
+            p.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x + 2.0, y + 3.0),
+                    egui::pos2(x + 9.0, y + 7.0),
+                ),
+                1.0,
+                egui::Color32::from_rgb(255, 215, 94),
+            );
+            p.line_segment(
+                [egui::pos2(x + 1.0, y + 5.0), egui::pos2(x + 17.0, y + 5.0)],
+                stroke,
+            );
+            p.line_segment(
+                [egui::pos2(x + 1.0, y + 5.0), egui::pos2(x + 1.0, y + 15.0)],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    egui::pos2(x + 1.0, y + 15.0),
+                    egui::pos2(x + 17.0, y + 15.0),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    egui::pos2(x + 17.0, y + 5.0),
+                    egui::pos2(x + 17.0, y + 15.0),
+                ],
+                stroke,
+            );
+            return;
+        }
+
+        let paper =
+            egui::Rect::from_min_max(egui::pos2(x + 3.0, y), egui::pos2(x + 15.0, y + 16.0));
+        p.rect_filled(paper, 1.0, egui::Color32::from_rgb(250, 251, 253));
+        p.rect_stroke(paper, 1.0, stroke);
+        p.line_segment(
+            [egui::pos2(x + 11.0, y), egui::pos2(x + 11.0, y + 4.0)],
+            stroke,
+        );
+        p.line_segment(
+            [egui::pos2(x + 11.0, y + 4.0), egui::pos2(x + 15.0, y + 4.0)],
+            stroke,
+        );
+
+        match kind {
+            EntryKind::Image => {
+                p.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x + 5.0, y + 7.0),
+                        egui::pos2(x + 13.0, y + 13.0),
+                    ),
+                    0.5,
+                    egui::Color32::from_rgb(205, 233, 247),
+                );
+                p.circle_filled(
+                    egui::pos2(x + 11.0, y + 8.5),
+                    1.0,
+                    egui::Color32::from_rgb(250, 190, 63),
+                );
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(x + 5.5, y + 12.5),
+                        egui::pos2(x + 8.5, y + 9.5),
+                        egui::pos2(x + 11.0, y + 12.5),
+                    ],
+                    egui::Color32::from_rgb(80, 166, 98),
+                    egui::Stroke::NONE,
+                ));
+            }
+            EntryKind::Archive => {
+                p.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x + 8.0, y + 5.0),
+                        egui::pos2(x + 10.0, y + 15.0),
+                    ),
+                    0.0,
+                    egui::Color32::from_rgb(40, 115, 190),
+                );
+                for zy in [6.0, 9.0, 12.0] {
+                    p.line_segment(
+                        [egui::pos2(x + 8.0, y + zy), egui::pos2(x + 10.0, y + zy)],
+                        egui::Stroke::new(0.6_f32, egui::Color32::WHITE),
+                    );
+                }
+            }
+            EntryKind::Pdf => {
+                p.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x + 4.0, y + 9.0),
+                        egui::pos2(x + 14.0, y + 14.0),
+                    ),
+                    0.5,
+                    egui::Color32::from_rgb(190, 48, 45),
+                );
+                p.text(
+                    egui::pos2(x + 9.0, y + 11.5),
+                    egui::Align2::CENTER_CENTER,
+                    "PDF",
+                    egui::FontId::proportional(4.5),
+                    egui::Color32::WHITE,
+                );
+            }
+            EntryKind::Video => {
+                p.text(
+                    egui::pos2(x + 9.0, y + 10.0),
+                    egui::Align2::CENTER_CENTER,
+                    "▶",
+                    egui::FontId::proportional(8.0),
+                    egui::Color32::from_rgb(46, 118, 196),
+                );
+            }
+            EntryKind::Folder => unreachable!(),
+        }
+    }
+
+    /// 目前資料夾裡的圖片 / 壓縮檔 / 子資料夾
+    fn dir_list_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+        let parent = self
+            .browse_dir
+            .as_ref()
+            .and_then(|d| d.parent().map(|p| p.to_path_buf()));
+        let has_parent = parent.is_some();
+        let offset = has_parent as usize;
+        let query = self.search_query.trim().to_lowercase();
+        let filtered: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                (query.is_empty() || e.name.to_lowercase().contains(&query)).then_some(i)
+            })
+            .collect();
+        let total = filtered.len() + offset;
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+        let current_file: Option<PathBuf> = match (&self.book, &self.book_path) {
+            (Some(Book::Folder { files }), _) => files.get(self.page).cloned(),
+            (Some(_), Some(p)) | (None, Some(p))
+                if self.video_player.is_some() || self.book.is_some() =>
+            {
+                Some(p.clone())
+            }
+            _ => None,
+        };
+
+        // 目前這一張換了（例如用鍵盤翻頁）就捲動清單，讓它維持在可見範圍
+        let cur_row = current_file
+            .as_ref()
+            .and_then(|c| self.entries.iter().position(|e| &e.path == c))
+            .map(|i| i + offset);
+        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+        if let Some(r) = cur_row {
+            if self.list_seen != r {
+                area = area.vertical_scroll_offset(
+                    (r as f32 * row_h - ui.available_height() / 2.0).max(0.0),
+                );
+                self.list_seen = r;
+            }
+        }
+
+        area.show_rows(ui, row_h, total, |ui, range| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for row in range {
+                if has_parent && row == 0 {
+                    let mut clicked = false;
+                    ui.horizontal(|ui| {
+                        Self::file_type_icon(ui, EntryKind::Folder);
+                        clicked = ui.selectable_label(false, "..").clicked();
+                    });
+                    if clicked {
+                        if let Some(p) = &parent {
+                            actions.push(UiAction::Browse(p.clone()));
+                        }
+                    }
+                    continue;
+                }
+                let entry_index = filtered[row - offset];
+                let e = &self.entries[entry_index];
+                let selected = current_file.as_ref() == Some(&e.path)
+                    || (self.book.is_none()
+                        && self.video_player.is_none()
+                        && self.loading.is_none()
+                        && self.selected_thumb == Some(entry_index));
+                let mut clicked = false;
+                let mut double_clicked = false;
+                ui.horizontal(|ui| {
+                    Self::file_type_icon(ui, e.kind);
+                    let resp = ui.selectable_label(selected, display_name(&e.name));
+                    clicked = resp.clicked();
+                    double_clicked = resp.double_clicked();
+                    let _ = resp.on_hover_ui(|ui| {
+                        ui.label(format_entry_info(e));
+                    });
+                });
+                if clicked {
+                    self.list_seen = row;
+                    if self.book.is_none() && self.video_player.is_none() && self.loading.is_none()
+                    {
+                        self.selected_thumb = Some(entry_index);
+                        self.scroll_to_selected = true;
+                        if double_clicked {
+                            actions.push(UiAction::Open(e.path.clone()));
+                        }
+                    } else {
+                        actions.push(UiAction::Open(e.path.clone()));
+                    }
+                }
+            }
+        });
+    }
+
+    /// 目前開啟的壓縮檔裡的檔案
+    fn archive_list_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+        let n = self.book_len();
+        let query = self.search_query.trim().to_lowercase();
+        let filtered: Vec<usize> = if query.is_empty() {
+            // 沒有搜尋條件：不必比對檔名（壓縮檔可能有上萬張，每一幀都複製字串、轉小寫比對很浪費）
+            (0..n).collect()
+        } else {
+            let book_id = self.page_gen.load(SeqCst);
+            let cached = match &self.archive_filter {
+                Some((q, g, v)) if *g == book_id && *q == query => Some(v.clone()),
+                _ => None,
+            };
+            match cached {
+                Some(v) => v,
+                None => {
+                    let found: Vec<usize> = match self.book.as_ref() {
+                        Some(b) => (0..n)
+                            .filter(|&i| b.name(i).to_lowercase().contains(&query))
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    self.archive_filter = Some((query.clone(), book_id, found.clone()));
+                    found
+                }
+            }
+        };
+        let total = filtered.len() + 1; // 第 0 列是「..」
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+        let visible_page_row = filtered.iter().position(|&i| i == self.page).map(|i| i + 1);
+        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+        if let Some(page_row) = visible_page_row.filter(|r| self.list_seen != *r) {
+            area = area.vertical_scroll_offset(
+                (page_row as f32 * row_h - ui.available_height() / 2.0).max(0.0),
+            );
+            self.list_seen = page_row;
+        }
+
+        area.show_rows(ui, row_h, total, |ui, range| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for row in range {
+                if row == 0 {
+                    let mut clicked = false;
+                    ui.horizontal(|ui| {
+                        Self::file_type_icon(ui, EntryKind::Folder);
+                        clicked = ui
+                            .selectable_label(
+                                false,
+                                format!(".. ({})", tr(self.state.language, "關閉，回到縮圖")),
+                            )
+                            .clicked();
+                    });
+                    if clicked {
+                        actions.push(UiAction::CloseBook);
+                    }
+                    continue;
+                }
+                let i = filtered[row - 1];
+                let full = self.book.as_ref().map(|b| b.name(i)).unwrap_or_default();
+                let short = full.rsplit(['/', '\\']).next().unwrap_or(&full).to_string();
+                let mut clicked = false;
+                ui.horizontal(|ui| {
+                    Self::file_type_icon(ui, EntryKind::Image);
+                    let resp = ui.selectable_label(i == self.page, display_name(&short));
+                    clicked = resp.clicked();
+                    let _ = resp.on_hover_text(display_name(&full));
+                });
+                if clicked {
+                    self.list_seen = i;
+                    actions.push(UiAction::GotoPage(i));
+                }
+            }
+        });
+    }
+}
+
+struct PagePaintOptions {
+    scale: f32,
+    cover_blank: bool,
+    first_page_right: bool,
+    magnifier: bool,
+    pointer: Option<egui::Pos2>,
+}
+
+fn paint_pages(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    pages: &[(egui::TextureId, egui::Vec2)],
+    options: PagePaintOptions,
+) {
+    let PagePaintOptions {
+        scale: s,
+        cover_blank,
+        first_page_right,
+        magnifier,
+        pointer,
+    } = options;
+    let content_w: f32 = pages.iter().map(|(_, sz)| sz.x * s).sum();
+    let blank_w = if cover_blank {
+        pages.first().map(|(_, size)| size.x * s).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let total_w = content_w + blank_w;
+    let mut x = area.center().x - total_w / 2.0;
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+
+    if cover_blank && first_page_right {
+        if let Some((_, size)) = pages.first() {
+            let blank_h = size.y * s;
+            let blank = egui::Rect::from_min_size(
+                egui::pos2(x, area.center().y - blank_h / 2.0),
+                egui::vec2(blank_w, blank_h),
+            );
+            painter.rect_filled(blank, 0.0, egui::Color32::WHITE);
+        }
+        x += blank_w;
+    }
+
+    for (id, size) in pages {
+        let sz = *size * s;
+        let y = area.center().y - sz.y / 2.0;
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y), sz);
+        painter.image(*id, rect, uv, egui::Color32::WHITE);
+        if magnifier {
+            if let Some(pos) = pointer.filter(|p| rect.contains(*p)) {
+                let lens_size = egui::vec2(190.0, 150.0);
+                let lens = egui::Rect::from_min_size(pos + egui::vec2(18.0, 18.0), lens_size)
+                    .intersect(area);
+                let factor = 2.5;
+                let uw = (lens.width() / (rect.width() * factor)).min(1.0);
+                let vh = (lens.height() / (rect.height() * factor)).min(1.0);
+                let u = ((pos.x - rect.left()) / rect.width() - uw * 0.5).clamp(0.0, 1.0 - uw);
+                let v = ((pos.y - rect.top()) / rect.height() - vh * 0.5).clamp(0.0, 1.0 - vh);
+                let crop = egui::Rect::from_min_size(egui::pos2(u, v), egui::vec2(uw, vh));
+                painter.image(*id, lens, crop, egui::Color32::WHITE);
+                painter.rect_stroke(
+                    lens,
+                    2.0,
+                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(50, 130, 255)),
+                );
+            }
+        }
+        x += sz.x;
+    }
+
+    if cover_blank && !first_page_right {
+        if let Some((_, size)) = pages.first() {
+            let blank_h = size.y * s;
+            let blank = egui::Rect::from_min_size(
+                egui::pos2(x, area.center().y - blank_h / 2.0),
+                egui::vec2(blank_w, blank_h),
+            );
+            painter.rect_filled(blank, 0.0, egui::Color32::WHITE);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_loading(ctx);
+        self.poll_thumbs(ctx);
+        self.poll_pages(ctx);
+
+        // ── 拖放開啟 ──
+        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
+            self.open_path(p);
+        }
+
+        let sort_before = self.sort;
+        let preferences_before = (self.spread, self.rtl, self.cover_alone, self.fit, self.sort);
+        let browsing = self.book.is_none() && self.video_player.is_none() && self.loading.is_none();
+
+        // ── 鍵盤 ──
+        // 正在搜尋框 / 間隔輸入框打字時，字母、空白、Backspace、←/→ 等按鍵留給文字輸入
+        let typing_in_text = ctx.memory(|m| {
+            m.has_focus(egui::Id::new(SEARCH_BOX_ID)) || m.has_focus(egui::Id::new(INTERVAL_BOX_ID))
+        });
+        let key = |k: egui::Key| {
+            (!typing_in_text || shortcut_allowed_while_typing(k)) && ctx.input(|i| i.key_pressed(k))
+        };
+        // 單純的方向鍵（沒有按 Ctrl / Cmd）：Ctrl+← / → 是「切換上一個 / 下一個」，不能同時翻頁或快退
+        let plain_key = |k: egui::Key| {
+            (!typing_in_text || shortcut_allowed_while_typing(k))
+                && ctx.input(|i| i.key_pressed(k) && !(i.modifiers.ctrl || i.modifiers.command))
+        };
+        // Ctrl+←：上一個檔案 / 資料夾 / 影片；Ctrl+→：下一個。
+        // macOS 上也接受 Cmd（Ctrl+←/→ 預設會被系統拿去切換桌面空間）。
+        // 只在按下的瞬間觸發，按住不放（自動重複）不會連續跳過好幾個。
+        // 正在打字時，Ctrl+←/→ 是游標移動，不要拿來切換。
+        let ctrl_nav: Option<u8> = if typing_in_text || self.loading.is_some() {
+            None
+        } else {
+            ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key: k,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.ctrl || modifiers.command => match k {
+                        egui::Key::ArrowLeft => Some(0),
+                        egui::Key::ArrowRight => Some(3),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            })
+        };
+        let mut want_open_file = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O));
+        let mut want_open_dir = false;
+        let mut toggle_fullscreen = key(egui::Key::F11);
+        let mut close_requested = false;
+        let mut want_refresh = key(egui::Key::F5);
+        let mut toggle_magnifier = false;
+
+        if key(egui::Key::Escape) {
+            if self.fullscreen {
+                toggle_fullscreen = true;
+            } else if self.book.is_some() || self.video_player.is_some() || self.loading.is_some() {
+                close_requested = true;
+            }
+        }
+
+        // Backspace：正在看圖 / 壓縮檔 / 資料夾 → 關閉並回到縮圖；
+        // 已經在縮圖瀏覽 → 回到上一層資料夾
+        let mut go_up = false;
+        if key(egui::Key::Backspace) {
+            if self.book.is_some() || self.video_player.is_some() || self.loading.is_some() {
+                close_requested = true;
+            } else if browsing {
+                go_up = true;
+            }
+        }
+
+        // 縮圖瀏覽：方向鍵移動選取、Enter 開啟
+        let mut open_selected: Option<PathBuf> = None;
+        if browsing && !self.entries.is_empty() {
+            let n = self.entries.len();
+            let cols = self.thumb_cols.max(1);
+            let before = self.selected_thumb;
+            let mut sel = before;
+            if plain_key(egui::Key::ArrowRight) {
+                sel = Some(sel.map(|c| (c + 1).min(n - 1)).unwrap_or(0));
+            }
+            if plain_key(egui::Key::ArrowLeft) {
+                sel = Some(sel.map(|c| c.saturating_sub(1)).unwrap_or(0));
+            }
+            if key(egui::Key::ArrowDown) {
+                sel = Some(
+                    sel.map(|c| {
+                        if c + cols < n {
+                            c + cols
+                        } else if c / cols < (n - 1) / cols {
+                            n - 1 // 下一排不滿時，跳到最後一個
+                        } else {
+                            c
+                        }
+                    })
+                    .unwrap_or(0),
+                );
+            }
+            if key(egui::Key::ArrowUp) {
+                sel = Some(
+                    sel.map(|c| if c >= cols { c - cols } else { c })
+                        .unwrap_or(0),
+                );
+            }
+            if key(egui::Key::Home) {
+                sel = Some(0);
+            }
+            if key(egui::Key::End) {
+                sel = Some(n - 1);
+            }
+            if sel != before {
+                self.selected_thumb = sel;
+                self.scroll_to_selected = true;
+            }
+            if key(egui::Key::Enter) {
+                if let Some(e) = self.selected_thumb.and_then(|i| self.entries.get(i)) {
+                    open_selected = Some(e.path.clone());
+                }
+            }
+        }
+
+        if self.video_player.is_some() {
+            // [video-safety] I：顯示影片資訊（診斷用）
+            if key(egui::Key::I) {
+                if let Some(path) = self.book_path.clone() {
+                    let text =
+                        probe_video_info(&path).unwrap_or_else(|| "讀不到影片資訊".to_string());
+                    eprintln!("影片資訊：{text}");
+                    self.notice = Some((format!("影片資訊：{text}"), Instant::now()));
+                }
+            }
+            if key(egui::Key::Space) {
+                self.toggle_video_playback();
+                // 把這次空白鍵「吃掉」：剛點過的按鈕（已取得焦點）不會再被空白鍵多按一次，
+                // 否則會變成「暫停→又繼續」而看起來完全沒反應。
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            }
+            let ctrl_down = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            let seek_ok = !ctrl_down && !typing_in_text;
+            let left_down = seek_ok && ctx.input(|i| i.key_down(egui::Key::ArrowLeft));
+            let right_down = seek_ok && ctx.input(|i| i.key_down(egui::Key::ArrowRight));
+            let seek_key = if left_down {
+                Some(egui::Key::ArrowLeft)
+            } else if right_down {
+                Some(egui::Key::ArrowRight)
+            } else {
+                None
+            };
+            if let Some(seek_key) = seek_key {
+                let now = Instant::now();
+                let pressed = key(seek_key);
+                let repeat = self
+                    .video_seek_repeat
+                    .is_some_and(|(k, due)| k == seek_key && now >= due);
+                if pressed || repeat {
+                    self.seek_video_by(if seek_key == egui::Key::ArrowLeft {
+                        -1000
+                    } else {
+                        1000
+                    });
+                    self.video_seek_repeat = Some((seek_key, now + Duration::from_millis(110)));
+                }
+            } else {
+                self.video_seek_repeat = None;
+            }
+            if key(egui::Key::ArrowUp) {
+                self.adjust_video_volume(0.05);
+            }
+            if key(egui::Key::ArrowDown) {
+                self.adjust_video_volume(-0.05);
+            }
+        } else if self.book.is_some() {
+            // 方向鍵固定：→ 下一頁、← 上一頁（和閱讀方向設定無關）
+            if plain_key(egui::Key::ArrowRight) || key(egui::Key::Space) {
+                self.go_next(ctx);
+            }
+            if plain_key(egui::Key::ArrowLeft) {
+                self.go_prev(ctx);
+            }
+            if key(egui::Key::PageDown) {
+                self.jump_pages(true, 10);
+            }
+            if key(egui::Key::PageUp) {
+                self.jump_pages(false, 10);
+            }
+            if key(egui::Key::Home) {
+                self.go_first();
+            }
+            if key(egui::Key::End) {
+                self.go_last();
+            }
+            // P：播放 / 暫停 / 繼續；Ctrl（Mac 也可用 Cmd）+P：反向播放 / 暫停 / 繼續
+            if key(egui::Key::P) {
+                let reverse = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                self.playback_toggle(reverse);
+            }
+            if key(egui::Key::S) {
+                self.spread = !self.spread;
+            }
+            if key(egui::Key::R) {
+                self.rtl = !self.rtl;
+            }
+            if key(egui::Key::C) {
+                self.cover_alone = !self.cover_alone;
+            }
+            if key(egui::Key::Num1) {
+                self.fit = Fit::Window;
+            }
+            if key(egui::Key::Num2) {
+                self.fit = Fit::Width;
+            }
+            if key(egui::Key::Num3) {
+                self.fit = Fit::Original;
+            }
+        }
+
+        // ── 準備目前要顯示的頁面 ──
+        self.view_page.store(self.page, SeqCst);
+        let vis = self.visible_pages(ctx);
+        // 預先讀取後面 2 頁與前面 1 頁（背景解碼），翻頁時就不用等。
+        // 快取用量已經偏高（超過預算的 60%）時不預先讀取，避免「剛丟掉又重新解碼」來回打轉。
+        if let (Some(&first), Some(&last)) = (vis.first(), vis.last()) {
+            if self.cache_bytes() < MAX_CACHE_BYTES / 5 * 3 {
+                let len = self.book_len();
+                for i in (last + 1)..(last + 3).min(len) {
+                    self.request_page(i);
+                }
+                if first > 0 {
+                    self.request_page(first - 1);
+                }
+            }
+        }
+        {
+            let p = self.page;
+            self.cache.retain(|k, _| k.abs_diff(p) <= CACHE_RADIUS);
+            // 再依記憶體預算修剪：離目前頁面最遠的先丟（目前這一組與前後各一頁一定保留）
+            let mut total = self.cache_bytes();
+            while total > MAX_CACHE_BYTES {
+                let victim = self
+                    .cache
+                    .iter()
+                    .filter(|(k, s)| k.abs_diff(p) > 1 && matches!(s, Slot::Ready(_)))
+                    .max_by_key(|(k, _)| k.abs_diff(p))
+                    .map(|(k, _)| *k);
+                let Some(k) = victim else { break };
+                if let Some(Slot::Ready(img)) = self.cache.remove(&k) {
+                    total = total.saturating_sub(img.bytes);
+                }
+            }
+        }
+
+        // 雙頁時，由右至左排列＝先看的頁在右邊
+        let order: Vec<usize> = if self.rtl {
+            vis.iter().rev().copied().collect()
+        } else {
+            vis.clone()
+        };
+        let mut imgs: Vec<(egui::TextureId, egui::Vec2)> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        // 換頁時，GIF 動畫從頭開始播
+        if self.page != self.anim_page {
+            self.anim_page = self.page;
+            self.anim_start = Instant::now();
+            self.anim_started = false;
+            if matches!(self.playback, Playback::Forward | Playback::Reverse) {
+                self.playback_due = None;
+            }
+        }
+        let visible_ready = order
+            .iter()
+            .all(|i| matches!(self.cache.get(i), Some(Slot::Ready(_))));
+        if visible_ready && !self.anim_started {
+            self.anim_start = Instant::now();
+            self.anim_started = true;
+        }
+        let mut repaint_in: Option<Duration> = None;
+        let mut pending = false;
+        for i in &order {
+            match self.cache.get(i) {
+                Some(Slot::Ready(p)) => {
+                    let looping = !matches!(self.playback, Playback::Forward | Playback::Reverse);
+                    let (tex, next) = p.frame_at(self.anim_start.elapsed(), looping);
+                    imgs.push((tex.id(), tex.size_vec2()));
+                    if let Some(d) = next {
+                        repaint_in = Some(match repaint_in {
+                            Some(x) if x < d => x,
+                            _ => d,
+                        });
+                    }
+                }
+                Some(Slot::Failed(e)) => errors.push(localize_message(
+                    self.state.language,
+                    &format!("第 {} 頁讀取失敗：{}", i + 1, e),
+                )),
+                Some(Slot::Pending) | None => pending = true,
+            }
+        }
+        if let Some(d) = repaint_in {
+            ctx.request_repaint_after(d.max(Duration::from_millis(5)));
+        }
+        // 還有頁面在背景解碼：先繼續顯示上一個畫面，避免空白或閃爍
+        if pending && errors.is_empty() {
+            imgs = self.last_view.iter().map(|(t, sz)| (t.id(), *sz)).collect();
+        } else if errors.is_empty() && !imgs.is_empty() {
+            let elapsed = self.anim_start.elapsed();
+            self.last_view = order
+                .iter()
+                .filter_map(|i| match self.cache.get(i) {
+                    Some(Slot::Ready(p)) => {
+                        let looping =
+                            !matches!(self.playback, Playback::Forward | Playback::Reverse);
+                        let (tex, _) = p.frame_at(elapsed, looping);
+                        Some((tex.clone(), tex.size_vec2()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+
+        // ── 視窗標題 ──
+        let title = match (&self.book_path, browsing) {
+            (Some(p), _) => format!(
+                "{} - RY MangaReader",
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            ),
+            _ => "RY MangaReader".to_string(),
+        };
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+
+        // ── 狀態列文字 ──
+        let len = self.book_len();
+        let mut status_text = if let Some(book) = &self.book {
+            let label = vis
+                .iter()
+                .map(|i| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join("-");
+            let name = vis.first().map(|&i| book.name(i)).unwrap_or_default();
+            if self.status.is_empty() {
+                format!("{label} / {len}　{name}")
+            } else {
+                format!(
+                    "{}　（{label} / {len}）",
+                    localize_message(self.state.language, &self.status)
+                )
+            }
+        } else if let Some(player) = &self.video_player {
+            let playback = format!(
+                "{}　{} / {}",
+                self.book_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                format_video_time(player.elapsed_ms()),
+                format_video_time(player.duration_ms)
+            );
+            if self.status.is_empty() {
+                playback
+            } else {
+                format!(
+                    "{playback}　{}",
+                    localize_message(self.state.language, &self.status)
+                )
+            }
+        } else if !self.status.is_empty() {
+            localize_message(self.state.language, &self.status)
+        } else if browsing {
+            format!(
+                "{} {}",
+                self.entries.len(),
+                tr(self.state.language, "個項目")
+            )
+        } else {
+            String::new()
+        };
+        if let Some(l) = &self.loading {
+            let filename = l
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let is_pdf = l
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+            status_text = if is_pdf {
+                match self.state.language {
+                    Language::TraditionalChinese => format!("正在載入 PDF {filename}…"),
+                    Language::SimplifiedChinese => format!("正在載入 PDF {filename}…"),
+                    Language::English => format!("Loading PDF {filename}…"),
+                    Language::Japanese => format!("PDF {filename} を読み込み中…"),
+                }
+            } else {
+                match self.state.language {
+                    Language::TraditionalChinese => {
+                        format!("正在解壓縮 {filename}… 已處理 {} 張圖片", l.count)
+                    }
+                    Language::SimplifiedChinese => {
+                        format!("正在解压 {filename}… 已处理 {} 张图片", l.count)
+                    }
+                    Language::English => {
+                        format!("Extracting {filename}… {} images processed", l.count)
+                    }
+                    Language::Japanese => {
+                        format!("{filename} を展開中… {} 枚の画像を処理しました", l.count)
+                    }
+                }
+            };
+        }
+
+        // 暫時性的提示（例如「沒有下一個了」），顯示 2.5 秒
+        let notice_text = match &self.notice {
+            Some((m, t)) if t.elapsed() < Duration::from_millis(2500) => {
+                ctx.request_repaint_after(Duration::from_millis(500));
+                Some(m.clone())
+            }
+            _ => None,
+        };
+        if notice_text.is_none() {
+            self.notice = None;
+        }
+        if let Some(m) = notice_text {
+            status_text = localize_message(self.state.language, &m);
+        }
+
+        let mut new_page: Option<usize> = None;
+        let mut jump: Option<u8> = None; // 0 上一個檔案 / 1 上一頁 / 2 下一頁 / 3 下一個檔案
+                                         // Ctrl（或 Cmd）+ ←/→：等同按下底部的 |< / >| 按鈕
+                                         // （影片 → 同資料夾的上一部 / 下一部；縮圖瀏覽 → 上一個 / 下一個資料夾；其他 → 上一個 / 下一個檔案或資料夾）
+        if self.video_player.is_some() || self.book.is_some() || browsing {
+            jump = ctrl_nav;
+        }
+        let mut actions: Vec<UiAction> = Vec::new();
+        let language_before_menu = self.state.language;
+        let lang = self.state.language;
+
+        if !self.fullscreen {
+            // ── 選單列 ──
+            egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+                egui::menu::bar(ui, |ui| {
+                    ui.menu_button(tr(lang, "檔案"), |ui| {
+                        ui.set_min_width(260.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if ui.button(tr(lang, "開啟檔案…  (Ctrl+O)")).clicked() {
+                            want_open_file = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "開啟資料夾…")).clicked() {
+                            want_open_dir = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "重新整理  (F5)")).clicked() {
+                            want_refresh = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "刪除縮圖暫存檔")).clicked() {
+                            self.about_stats = None;
+                            let message = match self.thumbnail_disk_cache.clear() {
+                                Ok(_) => "已清除縮圖暫存檔",
+                                Err(_) => "清除縮圖暫存檔失敗",
+                            };
+                            self.notice = Some((message.to_string(), Instant::now()));
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "清除閱覽紀錄與上次位置")).clicked() {
+                            self.state.clear_reading_history();
+                            clear_tree_expansion_state(ctx, &self.tree_roots);
+                            self.saved_page = self.page;
+                            self.notice =
+                                Some(("已清除閱覽紀錄與上次位置".to_string(), Instant::now()));
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "關閉並回到縮圖  (Esc)")).clicked() {
+                            close_requested = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button(tr(lang, "離開")).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                    ui.menu_button(tr(lang, "檢視"), |ui| {
+                        ui.set_min_width(190.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if ui
+                            .checkbox(&mut self.show_sidebar, tr(lang, "顯示側邊欄"))
+                            .changed()
+                        {
+                            self.state.show_sidebar = Some(self.show_sidebar);
+                            self.state.save();
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut self.spread, tr(lang, "雙頁並排  (S)"));
+                        ui.checkbox(&mut self.cover_alone, tr(lang, "封面單獨顯示  (C)"));
+                        ui.checkbox(&mut self.rtl, tr(lang, "雙頁由右至左排列  (R)"));
+                        ui.separator();
+                        ui.radio_value(&mut self.fit, Fit::Window, tr(lang, "符合視窗  (1)"));
+                        ui.radio_value(&mut self.fit, Fit::Width, tr(lang, "符合寬度  (2)"));
+                        ui.radio_value(&mut self.fit, Fit::Original, tr(lang, "原始大小  (3)"));
+                        ui.separator();
+                        if ui.button(tr(lang, "全螢幕  (F11)")).clicked() {
+                            toggle_fullscreen = true;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tr(lang, "自動播放"), |ui| {
+                        if ui.button(tr(lang, "播放")).clicked() {
+                            self.start_playback(false);
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "逆向播放")).clicked() {
+                            self.start_playback(true);
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "停止")).clicked() {
+                            self.stop_playback();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button(tr(lang, "播放設定…")).clicked() {
+                            self.playback_interval_text =
+                                format!("{}", self.playback_interval.as_secs_f32());
+                            self.playback_settings_open = true;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tr(lang, "排序"), |ui| {
+                        ui.set_min_width(180.0);
+                        ui.radio_value(&mut self.sort.key, SortKey::Name, tr(lang, "依檔名"));
+                        ui.radio_value(&mut self.sort.key, SortKey::Type, tr(lang, "依類型"));
+                        ui.radio_value(
+                            &mut self.sort.key,
+                            SortKey::Modified,
+                            tr(lang, "依修改日期"),
+                        );
+                        ui.radio_value(&mut self.sort.key, SortKey::Size, tr(lang, "依檔案大小"));
+                        ui.separator();
+                        ui.radio_value(&mut self.sort.asc, true, tr(lang, "遞增"));
+                        ui.radio_value(&mut self.sort.asc, false, tr(lang, "遞減"));
+                    });
+                    ui.menu_button(tr(lang, "語言"), |ui| {
+                        ui.set_min_width(140.0);
+                        let names = lang.language_names();
+                        ui.radio_value(
+                            &mut self.state.language,
+                            Language::TraditionalChinese,
+                            names[0],
+                        );
+                        ui.radio_value(
+                            &mut self.state.language,
+                            Language::SimplifiedChinese,
+                            names[1],
+                        );
+                        ui.radio_value(&mut self.state.language, Language::English, names[2]);
+                        ui.radio_value(&mut self.state.language, Language::Japanese, names[3]);
+                    });
+                    ui.menu_button(tr(lang, "說明"), |ui| {
+                        if ui.button(tr(lang, "關於 RY MangaReader")).clicked() {
+                            self.about_open = true;
+                            ui.close_menu();
+                        }
+                    });
+                });
+            });
+            if language_before_menu != self.state.language {
+                self.state.save();
+            }
+
+            if self.about_open {
+                // 統計數字最多每秒更新一次，避免每一幀都掃描快取目錄。
+                let stale = self
+                    .about_stats
+                    .map(|(t, ..)| t.elapsed() > Duration::from_secs(1))
+                    .unwrap_or(true);
+                if stale {
+                    let cache_bytes = self.cache_usage_bytes();
+                    let (count, bytes) = self.thumbnail_disk_cache.usage();
+                    self.about_stats = Some((Instant::now(), cache_bytes, count, bytes));
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
+                let (cache, count, bytes) = match self.about_stats {
+                    Some((_, cache, count, bytes)) => (cache, count, bytes),
+                    None => (0, 0, 0),
+                };
+                let (title, body) = self.state.language.about_text(
+                    format_cache_size(cache),
+                    count,
+                    format_cache_size(bytes),
+                    self.thumbnail_disk_cache.directory.display().to_string(),
+                );
+                egui::Window::new(title)
+                    .open(&mut self.about_open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.label(body);
+                    });
+            }
+
+            // ── 狀態列 / 翻頁按鈕 / 頁碼滑桿 ──
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.video_player.is_some() {
+                        if ui
+                            .button("|<")
+                            .on_hover_text(tr(self.state.language, "上一部影片"))
+                            .clicked()
+                        {
+                            jump = Some(0);
+                        }
+                        if ui
+                            .button(">|")
+                            .on_hover_text(tr(self.state.language, "下一部影片"))
+                            .clicked()
+                        {
+                            jump = Some(3);
+                        }
+                    } else if self.book.is_some() {
+                        if ui
+                            .button("|<")
+                            .on_hover_text(tr(self.state.language, "上一個檔案 / 資料夾"))
+                            .clicked()
+                        {
+                            jump = Some(0);
+                        }
+                        if ui.button("<").clicked() {
+                            jump = Some(1);
+                        }
+                        if ui.button(">").clicked() {
+                            jump = Some(2);
+                        }
+                        if ui
+                            .button(">|")
+                            .on_hover_text(tr(self.state.language, "下一個檔案 / 資料夾"))
+                            .clicked()
+                        {
+                            jump = Some(3);
+                        }
+                    } else if browsing {
+                        if ui
+                            .button("|<")
+                            .on_hover_text(tr(self.state.language, "上一個資料夾"))
+                            .clicked()
+                        {
+                            jump = Some(0);
+                        }
+                        if ui
+                            .button(">|")
+                            .on_hover_text(tr(self.state.language, "下一個資料夾"))
+                            .clicked()
+                        {
+                            jump = Some(3);
+                        }
+                    }
+                    if let Some(player) = self.video_player.as_mut() {
+                        if player.duration_ms > 0 {
+                            let duration = player.duration_ms as f32;
+                            let mut fraction =
+                                (player.elapsed_ms() as f32 / duration).clamp(0.0, 1.0);
+                            let width = ui.available_size_before_wrap().x.min(240.0);
+                            let response = ui.add_sized(
+                                egui::vec2(width, 18.0),
+                                egui::Slider::new(&mut fraction, 0.0..=1.0).show_value(false),
+                            );
+                            if response.changed() {
+                                player.seek(fraction);
+                            }
+                            ui.label(format!(
+                                "{} / {}",
+                                format_video_time(player.elapsed_ms()),
+                                format_video_time(player.duration_ms)
+                            ));
+                        }
+                        let mut volume = player.options.audio_volume.get().clamp(0.0, 1.0);
+                        ui.label(tr(self.state.language, "音量"));
+                        let volume_response = ui.add_sized(
+                            egui::vec2(100.0, 18.0),
+                            egui::Slider::new(&mut volume, 0.0_f32..=1.0_f32).show_value(false),
+                        );
+                        if volume_response.changed() {
+                            player.options.set_audio_volume(volume);
+                        }
+                        ui.label(format!("{:.0}%", volume * 100.0));
+                    } else if len > 1 {
+                        let mut slider_page = self.page + 1;
+                        ui.spacing_mut().slider_width = 240.0;
+                        let resp =
+                            ui.add(egui::Slider::new(&mut slider_page, 1..=len).show_value(false));
+                        if resp.changed() {
+                            new_page = Some(slider_page - 1);
+                        }
+                    }
+                    if ui
+                        .selectable_label(self.magnifier_active, "🔍")
+                        .on_hover_text(tr(self.state.language, "切換局部放大鏡（中鍵）"))
+                        .clicked()
+                    {
+                        self.magnifier_active = !self.magnifier_active;
+                    }
+                    let play_label = if let Some(player) = &self.video_player {
+                        if player.player_state.get() == egui_video::PlayerState::Playing {
+                            format!("⏸ {}", tr(self.state.language, "暫停"))
+                        } else {
+                            format!("▶ {}", tr(self.state.language, "繼續"))
+                        }
+                    } else {
+                        match self.playback {
+                            Playback::Forward | Playback::Reverse => {
+                                format!("⏸ {}", tr(self.state.language, "暫停"))
+                            }
+                            Playback::PausedForward | Playback::PausedReverse => {
+                                format!("▶ {}", tr(self.state.language, "繼續"))
+                            }
+                            Playback::Stopped => format!("▶ {}", tr(self.state.language, "播放")),
+                        }
+                    };
+                    if ui.button(play_label).clicked() {
+                        if self.video_player.is_some() {
+                            self.toggle_video_playback();
+                        } else {
+                            self.playback_button();
+                        }
+                    }
+                    ui.label(&status_text);
+                });
+            });
+
+            if self.playback_settings_open {
+                egui::Window::new(tr(self.state.language, "自動播放設定"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.label(tr(self.state.language, "每張圖片切換間隔（秒）"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.playback_interval_text)
+                                .id(egui::Id::new(INTERVAL_BOX_ID)),
+                        );
+                        if let Some(error) = &self.playback_error {
+                            ui.colored_label(
+                                egui::Color32::LIGHT_RED,
+                                localize_message(self.state.language, error),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button(tr(self.state.language, "套用")).clicked() {
+                                match self.playback_interval_text.trim().parse::<f64>() {
+                                    Ok(v) if v.is_finite() && (0.05..=3600.0).contains(&v) => {
+                                        self.playback_interval = Duration::from_secs_f64(v);
+                                        self.playback_error = None;
+                                        if matches!(
+                                            self.playback,
+                                            Playback::Forward | Playback::Reverse
+                                        ) {
+                                            self.playback_due = None;
+                                        }
+                                        self.playback_settings_open = false;
+                                    }
+                                    _ => {
+                                        self.playback_error =
+                                            Some("請輸入 0.05 到 3600 秒的數字".to_string())
+                                    }
+                                }
+                            }
+                            if ui.button(tr(self.state.language, "取消")).clicked() {
+                                self.playback_settings_open = false;
+                                self.playback_error = None;
+                            }
+                        });
+                    });
+            }
+
+            // ── 左側：資料夾樹 + 檔案清單 ──
+            if self.show_sidebar {
+                let mut save_tree_height = false;
+                egui::SidePanel::left("browser")
+                    .resizable(true)
+                    .default_width(300.0)
+                    .min_width(180.0)
+                    .max_width(640.0)
+                    .show(ctx, |ui| {
+                        let total = ui.available_height();
+                        let max_tree_height = (total - 180.0).max(100.0);
+                        let mut tree_height = self
+                            .state
+                            .tree_height
+                            .unwrap_or(total * 0.4)
+                            .clamp(100.0, max_tree_height);
+                        ui.label(
+                            egui::RichText::new(tr(self.state.language, "樹狀資料夾")).strong(),
+                        );
+                        ui.push_id("tree", |ui| {
+                            egui::ScrollArea::both()
+                                .min_scrolled_height(tree_height)
+                                .max_height(tree_height)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let cur = self.browse_dir.clone();
+                                    let mut clicked: Option<PathBuf> = None;
+                                    let mut expansion_changed = false;
+                                    for root in self.tree_roots.iter_mut() {
+                                        tree_ui(
+                                            ui,
+                                            root,
+                                            cur.as_deref(),
+                                            &mut clicked,
+                                            self.state.language,
+                                            &mut self.state.tree_expanded,
+                                            &mut expansion_changed,
+                                        );
+                                    }
+                                    if expansion_changed {
+                                        self.state.save();
+                                    }
+                                    if let Some(p) = clicked {
+                                        actions.push(UiAction::Browse(p));
+                                    }
+                                });
+                        });
+                        let (split_rect, split_response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 8.0),
+                            egui::Sense::drag(),
+                        );
+                        if split_response.hovered() || split_response.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                        }
+                        let split_color = if split_response.hovered() || split_response.dragged() {
+                            ui.visuals().widgets.hovered.fg_stroke.color
+                        } else {
+                            ui.visuals().widgets.noninteractive.fg_stroke.color
+                        };
+                        ui.painter().line_segment(
+                            [split_rect.left_center(), split_rect.right_center()],
+                            egui::Stroke::new(1.0_f32, split_color),
+                        );
+                        if split_response.dragged() {
+                            tree_height = (tree_height + split_response.drag_delta().y)
+                                .clamp(100.0, max_tree_height);
+                            self.state.tree_height = Some(tree_height);
+                        }
+                        if split_response.drag_stopped() {
+                            save_tree_height = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(tr(self.state.language, "排序"));
+                            ui.selectable_value(
+                                &mut self.sort.key,
+                                SortKey::Name,
+                                tr(self.state.language, "名稱"),
+                            );
+                            ui.selectable_value(
+                                &mut self.sort.key,
+                                SortKey::Type,
+                                tr(self.state.language, "類型"),
+                            );
+                            ui.selectable_value(
+                                &mut self.sort.key,
+                                SortKey::Modified,
+                                tr(self.state.language, "日期"),
+                            );
+                            ui.selectable_value(
+                                &mut self.sort.key,
+                                SortKey::Size,
+                                tr(self.state.language, "依檔案大小"),
+                            );
+                            let label = if self.sort.asc {
+                                tr(self.state.language, "遞增 ▲")
+                            } else {
+                                tr(self.state.language, "遞減 ▼")
+                            };
+                            if ui.button(label).clicked() {
+                                self.sort.asc = !self.sort.asc;
+                            }
+                        });
+                        ui.separator();
+                        ui.push_id("files", |ui| {
+                            self.file_list_ui(ui, &mut actions);
+                        });
+                    });
+                if save_tree_height {
+                    self.state.save();
+                }
+            }
+        }
+
+        // ── 中央顯示區 ──
+        let fit = self.fit;
+        let reset_scroll = self.page != self.last_scroll_page;
+        self.last_scroll_page = self.page;
+        let has_book = self.book.is_some();
+        let mut nav: Option<Nav> = None;
+
+        let mut video_panicked = false; // [video-safety]
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none().fill(egui::Color32::from_gray(if browsing { 12 } else { 24 })),
+            )
+            .show(ctx, |ui| {
+                if browsing {
+                    self.thumbs_ui(ui, &mut actions);
+                    return;
+                }
+
+                if let Some(player) = self.video_player.as_mut() {
+                    let available = ui.available_size();
+                    let aspect = if player.size.y > 0.0 {
+                        player.size.x / player.size.y
+                    } else {
+                        16.0 / 9.0
+                    };
+                    let size = egui::vec2(
+                        available.x.min(available.y * aspect),
+                        (available.x / aspect).min(available.y),
+                    );
+                    ui.vertical_centered(|ui| {
+                        let response = player.render_frame(ui, size);
+                        if response.clicked() {
+                            if player.player_state.get() == egui_video::PlayerState::Playing {
+                                player.pause();
+                            } else {
+                                player.resume();
+                            }
+                        }
+                    });
+                    // 滑鼠滾輪調整音量：往上滾加大、往下滾減小（每個滾輪刻度約 5%）
+                    if ui.ui_contains_pointer() {
+                        let wheel = ui.input(|i| i.raw_scroll_delta.y);
+                        if wheel != 0.0 {
+                            let volume = (player.options.audio_volume.get() + wheel / 1000.0)
+                                .clamp(0.0, 1.0);
+                            player.options.set_audio_volume(volume);
+                        }
+                    }
+                    // [video-safety] 解碼器內部 panic 時，標記起來，等這一幀結束後關閉播放器
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        player.process_state()
+                    }))
+                    .is_err()
+                    {
+                        video_panicked = true;
+                        return;
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(30));
+                    return;
+                }
+
+                let panel = ui.available_rect_before_wrap();
+
+                if imgs.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        if !errors.is_empty() {
+                            ui.label(errors.join("\n"));
+                        } else if !has_book {
+                            ui.label(status_text.clone());
+                        } else if pending {
+                            ui.label(tr(self.state.language, "載入中…"));
+                        }
+                    });
+                    return;
+                }
+
+                let spread_enabled = self.spread;
+                let cover_blank =
+                    spread_enabled && self.cover_alone && self.page == 0 && imgs.len() == 1;
+                let total_w: f32 = imgs.iter().map(|(_, s)| s.x).sum::<f32>()
+                    + if cover_blank {
+                        imgs.first().map(|(_, size)| size.x).unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                let max_h = imgs.iter().map(|(_, s)| s.y).fold(0.0f32, f32::max);
+                let scale = match fit {
+                    Fit::Window => (panel.width() / total_w).min(panel.height() / max_h),
+                    Fit::Width => panel.width() / total_w,
+                    Fit::Original => 1.0,
+                };
+
+                if fit == Fit::Window {
+                    let (rect, _) = ui.allocate_exact_size(panel.size(), egui::Sense::click());
+                    paint_pages(
+                        ui.painter(),
+                        rect,
+                        &imgs,
+                        PagePaintOptions {
+                            scale,
+                            cover_blank,
+                            first_page_right: self.rtl,
+                            magnifier: self.magnifier_active,
+                            pointer: ctx.input(|i| i.pointer.latest_pos()),
+                        },
+                    );
+                    let (pos, left, middle, right) = ctx.input(|i| {
+                        (
+                            i.pointer.latest_pos(),
+                            i.pointer.button_clicked(egui::PointerButton::Primary),
+                            i.pointer.button_clicked(egui::PointerButton::Middle),
+                            i.pointer.button_clicked(egui::PointerButton::Secondary),
+                        )
+                    });
+                    if pos.is_some_and(|p| panel.contains(p) && rect.contains(p)) {
+                        if left {
+                            nav = Some(Nav::Right);
+                        }
+                        if right {
+                            nav = Some(Nav::Left);
+                        }
+                        if middle {
+                            toggle_magnifier = true;
+                        }
+                    }
+                } else {
+                    let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+                    if reset_scroll {
+                        area = area.scroll_offset(egui::Vec2::ZERO);
+                    }
+                    let previous_style = apply_page_scrollbar_style(ui);
+                    area.show(ui, |ui| {
+                        let size = egui::vec2(
+                            (total_w * scale).max(panel.width()),
+                            (max_h * scale).max(panel.height()),
+                        );
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
+                        paint_pages(
+                            ui.painter(),
+                            rect,
+                            &imgs,
+                            PagePaintOptions {
+                                scale,
+                                cover_blank,
+                                first_page_right: self.rtl,
+                                magnifier: self.magnifier_active,
+                                pointer: ctx.input(|i| i.pointer.latest_pos()),
+                            },
+                        );
+                        let (pos, left, middle, right) = ctx.input(|i| {
+                            (
+                                i.pointer.latest_pos(),
+                                i.pointer.button_clicked(egui::PointerButton::Primary),
+                                i.pointer.button_clicked(egui::PointerButton::Middle),
+                                i.pointer.button_clicked(egui::PointerButton::Secondary),
+                            )
+                        });
+                        if pos.is_some_and(|p| panel.contains(p) && rect.contains(p)) {
+                            if left {
+                                nav = Some(Nav::Right);
+                            }
+                            if right {
+                                nav = Some(Nav::Left);
+                            }
+                            if middle {
+                                toggle_magnifier = true;
+                            }
+                        }
+                    });
+                    restore_ui_style(ui, previous_style);
+                }
+            });
+
+        // ── 套用操作結果 ──
+        for a in actions {
+            match a {
+                UiAction::Open(p) => self.open_entry(p),
+                UiAction::Browse(d) => self.browse_to(d),
+                UiAction::CloseBook => self.close_book(),
+                UiAction::GotoPage(i) => {
+                    if i < self.book_len() {
+                        self.page = i;
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        if toggle_magnifier {
+            self.magnifier_active = !self.magnifier_active;
+        }
+
+        if let Some(p) = open_selected {
+            self.open_entry(p);
+            ctx.request_repaint();
+        }
+
+        match nav {
+            Some(Nav::Left) => {
+                self.go_prev(ctx);
+                ctx.request_repaint();
+            }
+            Some(Nav::Right) => {
+                self.go_next(ctx);
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+        match jump {
+            Some(0) if self.video_player.is_some() => self.switch_video(false),
+            Some(0) if browsing => self.switch_browse_folder(false),
+            Some(0) => self.switch_book(false),
+            Some(1) => self.go_prev(ctx),
+            Some(2) => self.go_next(ctx),
+            Some(3) if self.video_player.is_some() => self.switch_video(true),
+            Some(3) if browsing => self.switch_browse_folder(true),
+            Some(3) => self.switch_book(true),
+            _ => {}
+        }
+        if let Some(p) = new_page {
+            self.page = p;
+            ctx.request_repaint();
+        }
+
+        if close_requested {
+            self.close_book();
+            ctx.request_repaint();
+        }
+        if go_up {
+            self.go_up_dir();
+            ctx.request_repaint();
+        }
+        if want_refresh {
+            self.refresh();
+            ctx.request_repaint();
+        }
+        if self.sort != sort_before {
+            self.apply_sort();
+            ctx.request_repaint();
+        }
+
+        let preferences_after = (self.spread, self.rtl, self.cover_alone, self.fit, self.sort);
+        if preferences_after != preferences_before {
+            self.remember_preferences();
+            self.save_due = Some(Instant::now() + Duration::from_millis(1000));
+        }
+
+        if toggle_fullscreen {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+
+        if want_open_file {
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter(
+                    tr(self.state.language, "漫畫 / 圖片 / 影片"),
+                    &[
+                        "zip", "cbz", "rar", "cbr", "7z", "cb7", "jpg", "jpeg", "png", "gif",
+                        "bmp", "webp", "pdf", "webm", "flv", "mpg", "mpeg", "mkv", "avi", "wmv",
+                        "rmvb", "mp4", "mov",
+                    ],
+                )
+                .pick_file()
+            {
+                self.open_path(p);
+            }
+            ctx.request_repaint();
+        }
+        if want_open_dir {
+            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                self.browse_to(p);
+            }
+            ctx.request_repaint();
+        }
+
+        if matches!(self.playback, Playback::Forward | Playback::Reverse) {
+            if self.book.is_none() && self.loading.is_none() {
+                self.stop_playback();
+            } else if self.book.is_some() && self.loading.is_none() {
+                let pages = self.visible_pages(ctx);
+                let key = PlaybackKey {
+                    book: self.book_path.clone(),
+                    pages: pages.clone(),
+                    reverse: self.playback == Playback::Reverse,
+                    spread: self.spread,
+                };
+                if self.playback_key.as_ref() != Some(&key) {
+                    self.playback_key = Some(key);
+                    self.playback_due = None;
+                    self.anim_page = self.page;
+                    self.anim_start = Instant::now();
+                    self.anim_started = false;
+                }
+
+                let ready = pages
+                    .iter()
+                    .all(|i| !matches!(self.cache.get(i), None | Some(Slot::Pending)));
+                if ready {
+                    let now = Instant::now();
+                    if self.playback_due.is_some_and(|due| now >= due) {
+                        if self.playback == Playback::Forward {
+                            self.go_next(ctx);
+                        } else {
+                            self.go_prev(ctx);
+                        }
+                        self.playback_due = None;
+                        self.playback_key = None;
+                        self.anim_page = self.page;
+                        self.anim_start = now;
+                        self.anim_started = false;
+                        ctx.request_repaint();
+                    } else if self.playback_due.is_none() {
+                        let animation_duration = pages
+                            .iter()
+                            .filter_map(|i| match self.cache.get(i) {
+                                Some(Slot::Ready(image)) => image.animation_duration(),
+                                _ => None,
+                            })
+                            .max();
+                        let spread_interval = if self.spread {
+                            self.playback_interval.saturating_mul(2)
+                        } else {
+                            self.playback_interval
+                        };
+                        let delay = animation_duration.unwrap_or(spread_interval);
+                        self.playback_due = Some(now + delay);
+                    }
+                    if let Some(due) = self.playback_due {
+                        ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+                    }
+                }
+            }
+        }
+
+        if video_panicked {
+            // [video-safety] 影片解碼器內部發生錯誤（常見於格式特殊的 AVI / MPG）：關掉播放器並提示
+            self.close_book();
+            self.notice = Some((
+                "這部影片無法播放（解碼器發生內部錯誤）".to_string(),
+                Instant::now(),
+            ));
+        }
+        // 影片音量有變動（滑桿或 ↑ / ↓）：記下來，稍後寫入設定檔（拖動滑桿時不會每幀寫硬碟）
+        if let Some(player) = self.video_player.as_ref() {
+            let volume = player.options.audio_volume.get();
+            if volume.is_finite() {
+                let volume = volume.clamp(0.0, 1.0);
+                if (volume - self.video_volume).abs() > 0.001 {
+                    self.video_volume = volume;
+                    self.state.video_volume = Some(volume);
+                    self.save_due = Some(Instant::now() + Duration::from_millis(1000));
+                }
+            }
+        }
+        if self.book.is_some() && self.page != self.saved_page {
+            self.persist();
+        }
+        if let Some(due) = self.save_due {
+            let closing = ctx.input(|i| i.viewport().close_requested());
+            let now = Instant::now();
+            if closing || now >= due {
+                self.state.save();
+                self.save_due = None;
+            } else {
+                ctx.request_repaint_after(due - now);
+            }
+        }
+    }
+}
+
+// ───────────────────────── 字型與進入點 ─────────────────────────
+
+/// egui 內建字型沒有中日文，所以載入系統上的 CJK 字型
+fn setup_fonts(ctx: &egui::Context) {
+    let candidates = [
+        r"C:\Windows\Fonts\msjh.ttc", // 微軟正黑體
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts
+                .font_data
+                .insert("cjk".to_owned(), egui::FontData::from_owned(bytes));
+            #[cfg(target_os = "macos")]
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "cjk".to_owned());
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("cjk".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+}
+
+/// 視窗左上角與工作列的圖示（從 assets/icon.ico 載入）
+fn load_window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.ico"))
+        .ok()?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    let options = eframe::NativeOptions {
+        viewport: {
+            let mut vb = egui::ViewportBuilder::default()
+                .with_inner_size([1280.0, 800.0])
+                .with_min_inner_size([640.0, 400.0])
+                .with_title("RY MangaReader");
+            if let Some(icon) = load_window_icon() {
+                vb = vb.with_icon(icon);
+            }
+            vb
+        },
+        ..Default::default()
+    };
+    eframe::run_native(
+        "RY MangaReader",
+        options,
+        Box::new(move |cc| {
+            setup_fonts(&cc.egui_ctx);
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(App::new(arg, cc.egui_ctx.clone())))
+        }),
+    )
+}

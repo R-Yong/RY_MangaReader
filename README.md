@@ -1,0 +1,255 @@
+# RY MangaReader
+
+以 Rust 和 egui 開發的漫畫、圖片、PDF 與影片閱讀器。
+
+**RY MangaReader** is a comic, image, PDF, and video reader for Windows x64, written in Rust with egui.
+
+It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) and SDL2 are statically linked. See the [License](#license) section and `THIRD_PARTY_NOTICES.md` for third-party licenses.
+
+## 功能特色
+
+- 支援 JPG、PNG、GIF、BMP、WebP 圖片。
+- 支援 PDF 閱讀，逐頁繪製並提供縮圖預覽。
+- 支援 WebM、FLV、MPG/MPEG、MKV、AVI、WMV、RMVB、MP4、MOV 等影片格式（使用 FFmpeg 解碼）。
+- 支援資料夾、ZIP / CBZ、RAR / CBR、7z / CB7。
+- 左側提供樹狀資料夾與檔案清單，右側提供縮圖瀏覽。
+- 檔案可依檔名、類型、修改日期遞增或遞減排序。
+- 設定與閱讀進度會自動儲存。
+- 支援單頁、雙頁閱讀、封面單獨顯示及左右閱讀方向切換。
+- 支援圖片與 GIF、動態 WebP 動畫播放。
+- 支援影片播放、音量調整、快進與快退。
+
+### 資料儲存位置
+
+- 設定與閱讀進度：`%APPDATA%\RY_MangaReader\state.txt`
+- 縮圖磁碟快取：`%LOCALAPPDATA%\RY_MangaReader\thumbnail_cache`
+  - 容量上限 3 GB。
+  - 可從「檔案 → 刪除縮圖暫存檔」清除。
+- RAR / 7z 解壓縮暫存檔：位於 `%TEMP%` 底下名稱以 `RY_MangaReader-` 開頭的隨機資料夾。
+  - 關閉書籍或結束程式時會清除。
+
+## 下載與安裝
+
+前往 GitHub Releases 頁面下載最新版本。
+
+**Windows x64**
+
+1. 下載 `RY_MangaReader2.0.0.zip`。
+2. 解壓縮 ZIP 檔案。
+3. 執行 `RY_MangaReader.exe`。
+
+需要安裝 Microsoft Visual C++ 可轉散布套件（x64）。如果開啟時提示缺少 `VCRUNTIME140.dll`，請先安裝該套件。
+
+## 畫面介紹
+
+### 左上：樹狀資料夾
+
+- 顯示資料夾結構。
+- 點選資料夾即可切換，右側顯示該資料夾的縮圖。
+
+### 左下：目前資料夾內容
+
+- 顯示圖片、PDF、壓縮檔與子資料夾。
+- 點選檔案即可開啟，點選資料夾即可進入。
+- `..` 可返回上一層。
+- 開啟壓縮檔後，清單會改為顯示壓縮檔內的檔案，點選即可跳到指定頁面。
+- 在壓縮檔內選擇 `..`，即可關閉壓縮檔並返回縮圖瀏覽。
+- 上方可切換排序方式。
+
+### 右側：縮圖與閱讀畫面
+
+未開啟檔案時顯示縮圖，支援圖片、影片、PDF、壓縮檔與資料夾。
+
+- 影片縮圖取第一個影格。
+- PDF 縮圖顯示第一頁。
+- 資料夾縮圖使用其中第一張圖片。
+- 雙擊縮圖即可開啟檔案或進入資料夾。
+- 滑鼠移至縮圖上方會顯示日期與檔案大小。
+- 右上角可調整縮圖大小。
+
+開啟檔案後，右側會切換為閱讀或影片播放畫面。
+
+## 操作方式
+
+| 按鍵 / 操作 | 功能 |
+|---|---|
+| `→` / 空白鍵 | 下一頁；雙頁模式時前進一組 |
+| `←` | 上一頁；雙頁模式時退回一組 |
+| `Shift + ←` / `Shift + →` | 移動一頁或一組，依單頁 / 雙頁模式而定 |
+| `PageDown` / `PageUp` | 向前 / 向後跳 10 頁；在書內首末頁停止 |
+| `Home` / `End` | 第一頁 / 最後一頁 |
+| 點畫面左 / 右側 | 上一頁 / 下一頁 |
+| `←` `→` `↑` `↓`（縮圖瀏覽時） | 移動選取項目，並自動捲動 |
+| `Enter`（縮圖瀏覽時） | 開啟選取的檔案 |
+| `Home` / `End`（縮圖瀏覽時） | 選取第一個 / 最後一個項目 |
+| `Backspace` | 閱讀圖片、壓縮檔或資料夾時：關閉並返回縮圖；縮圖瀏覽時：返回上一層資料夾，並選取剛離開的資料夾 |
+| `F5` | 重新整理資料夾 |
+| `S` | 雙頁並排開關（預設單頁顯示） |
+| `R` | 雙頁排列方向（由右至左 / 由左至右），只影響兩頁左右位置 |
+| `C` | 封面單獨顯示開關；雙頁模式時封面獨立顯示，旁側補白頁 |
+| `1` / `2` / `3` | 符合視窗 / 符合寬度 / 原始大小 |
+| `F11` | 全螢幕 |
+| `Ctrl + O` | 開啟檔案 |
+| `P` | 開啟圖片、壓縮檔或資料夾後：自動播放 / 暫停 / 繼續（正向）。反向播放時按下會切換為正向播放 |
+| `Ctrl + P` | 反向自動播放 / 暫停 / 繼續。正向播放時按下會切換為反向播放 |
+| `Ctrl + ←` / `Ctrl + →` | 切換到上一個 / 下一個檔案、資料夾或影片；按住不放不會連續跳過 |
+
+### 影片播放操作
+
+- `←` / `→`：每次快退 / 快進 1 秒；按住會連續移動。
+- `↑` / `↓`：調整音量。
+- 底部音量滑桿：調整音量。
+- 空白鍵或點擊影片畫面：暫停 / 繼續。
+- 在影片畫面上滾動滑鼠滾輪：調整音量（往上增加、往下減少）。
+- 底部進度條：拖曳跳轉播放位置。
+- `|<` / `>|`：切換同一資料夾的上一部 / 下一部影片。
+
+影片音量會在切換影片時保留，重新開啟程式後也會記住。
+
+**注意：影片不支援直接從壓縮檔內播放。**
+
+### 其他閱讀行為
+
+- 橫向頁面（寬大於高）會自動單獨顯示。
+- 閱讀進度、上次瀏覽的資料夾、雙頁模式、封面顯示、閱讀方向、縮放及排序設定都會記錄。
+
+## 連續閱讀
+
+- 讀到最後一頁再按「下一頁」，會自動開啟下一個壓縮檔 / 資料夾，並從第一頁開始。
+- 在第一頁按「上一頁」，會開啟上一個壓縮檔 / 資料夾，並從該來源第一頁開始。
+- 下一個項目的順序與目前排序設定一致：
+  - 閱讀壓縮檔時，切換同一資料夾內的其他壓縮檔。
+  - 閱讀資料夾時，切換同一層的其他資料夾。
+- 沒有圖片的資料夾或壓縮檔會自動跳過。
+- 已經是第一個或最後一個時，狀態列會提示。
+- 為避免按住按鍵時連續跳過多本，兩次切換之間設有約 0.5 秒間隔。
+
+## 排序說明
+
+排序會同時套用到左側清單、縮圖，以及「資料夾 / 單張圖片」的翻頁順序。
+
+- 可依檔名、類型或修改日期排序。
+- 每種排序方式都支援遞增與遞減。
+- 類型以副檔名判斷，同類型再依檔名排序。
+- 資料夾永遠排在檔案前面。
+- ZIP / RAR / 7z 內部的頁面一律依檔名自然排序，例如 `page2` 會排在 `page10` 前面。
+
+## 已知限制
+
+### 壓縮檔
+
+- RAR / 7z 的縮圖取壓縮檔內的第一張圖片，依壓縮檔內部順序判斷，不一定等於排序後的第一張。
+- 如果壓縮檔很大，或前面有很大的非圖片檔，縮圖可能需要較長時間才會出現。
+- 尚未支援加密（有密碼）的壓縮檔、分卷壓縮，以及 LZH / CAB。
+- 壓縮檔內的影片不支援播放。
+
+### 圖片與動畫
+
+- GIF 動畫會自動播放，翻頁時從頭播放。
+- 為避免耗盡記憶體，畫格過多或尺寸過大的 GIF 只會播放前面一段，最多約 300 格。
+- GIF 與動態 WebP 支援動畫播放。
+- 自動播放會等目前頁面的動畫播放完畢後再切換。
+- 縮圖中的動畫只顯示第一格。
+
+### PDF
+
+- PDF 使用純 Rust 繪圖。
+- 目前不支援有密碼的 PDF。
+- 少數 PDF 的進階透明效果或非內嵌字型可能顯示不完整。
+- 單一 PDF 檔案上限為 256 MiB，最多 20,000 頁。
+- 頁面會在背景繪製，長寬最多 4096 像素。
+
+### 影片
+
+- 影片解碼使用內建靜態連結的精簡 FFmpeg。
+- 僅包含 FFmpeg 自帶的解碼器，不含 libvpx、dav1d 等第三方函式庫。
+- 因此部分編碼格式可能無法播放，例如 AV1。
+- 實際播放能力取決於影片所使用的編碼格式與內建解碼器。
+
+## 建置
+
+### 開發環境
+
+- Rust：https://rustup.rs
+- Windows x64：另需 Visual Studio Build Tools，安裝「使用 C++ 的桌面開發」工作負載（RAR 支援需要）。
+
+### FFmpeg 與 SDL2
+
+- Windows x64 使用 FFmpeg 7.1.5 靜態連結。
+- FFmpeg 採 LGPL 2.1-or-later 授權建置，未啟用 GPL、nonfree 及 version3。
+- SDL2 由 `egui-video` 的 bundled 設定建置。
+- Windows 建置使用 vcpkg 的 `x64-windows-static-md` triplet 與 FFmpeg overlay port。
+
+完整建置步驟請參閱 `BUILDING.md`。
+
+## 發佈與攜帶
+
+FFmpeg 與 SDL2 已靜態連結。Windows x64 執行檔仍需要 Microsoft Visual C++ 可轉散布套件（例如 `VCRUNTIME140.dll`）。
+
+散布程式時，請一併提供適用的授權文件及第三方聲明，詳見下方「授權」章節與 `THIRD_PARTY_NOTICES.md`。
+
+## License
+
+<!-- LICENSE:START -->
+本專案以 Mozilla Public License 2.0 釋出（檔案層級的 copyleft，含專利授權條款）。
+
+Copyright (c) 2026 R-Yong
+<!-- LICENSE:END -->
+
+MPL-2.0 僅適用於本專案程式碼。第三方元件仍依各自授權條款，請參閱 `THIRD_PARTY_NOTICES.md` 及隨附授權文件。
+
+### FFmpeg
+
+本軟體的 Windows x64 版本使用 FFmpeg 7.1.5 函式庫，包含：
+
+- libavcodec
+- libavformat
+- libavutil
+- libavfilter
+- libavdevice
+- libswscale
+- libswresample
+
+FFmpeg 採 LGPL 2.1-or-later 授權，以靜態連結方式包含於執行檔中。
+
+本專案另有對應的 FFmpeg 7.1.5 原始碼 ZIP，供使用者取得及檢視。原始碼包與正式執行檔的逐項對應、靜態重新連結能力及 LGPL 散布合規，應以實際發布的原始碼、建置材料與授權文件為準；提供原始碼包本身不代表上述事項已全部驗證完成。
+
+FFmpeg 並非由本專案開發；FFmpeg 是 Fabrice Bellard 的商標。
+
+### 其他第三方元件
+
+- This software is based in part on the work of the Independent JPEG Group.
+- **UnRAR**：RAR 解壓縮使用 RARLAB 的 UnRAR 原始碼（經 `unrar` crate 編譯進來），可用於解壓縮，但不得用來重建 RAR 壓縮演算法；版權屬 Alexander Roshal。
+
+使用的主要第三方套件與版本見 `THIRD_PARTY_NOTICES.md` 與 `SBOM.spdx.json`。各套件授權請以其各自的授權文件為準。
+
+可使用以下工具產生套件授權清單：
+
+```powershell
+cargo install cargo-license
+cargo license
+```
+
+或：
+
+```powershell
+cargo install cargo-about
+```
+
+主要第三方套件包括：
+
+- **GUI**：egui、eframe
+- **圖片**：image
+- **壓縮檔**：zip、unrar、sevenz-rust2
+- **檔案選擇**：rfd
+- **日期與編碼**：chrono、encoding_rs
+- **影片**：egui-video、ffmpeg-the-third、SDL2（音訊）
+
+本專案是依功能自行設計與撰寫的閱讀器，不包含其他閱讀軟體的程式碼、圖示或素材。
+
+
+## SHA256
+
+```text
+請在此填入 RY_MangaReader2.0.0.zip 的 SHA256
+```

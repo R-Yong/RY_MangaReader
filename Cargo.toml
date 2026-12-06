@@ -1,0 +1,46 @@
+[package]
+name = "ry-mangareader"
+version = "2.0.0"
+edition = "2021"
+description = "RY MangaReader: manga, image, video, PDF, ZIP, RAR, 7z and WebP viewer"
+license = "MPL-2.0"
+readme = "README.md"
+
+[[bin]]
+name = "RY_MangaReader"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.29"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp", "ico"] }
+hayro = "0.9"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+rfd = "0.15"
+encoding_rs = "0.8"
+egui-video = "0.9"
+# 靜態連結 FFmpeg：連結 vcpkg 的 x64-windows-static-md 靜態函式庫，不再需要 av*.dll
+ffmpeg-the-third = { version = "2.0.1", features = ["static"] }
+# egui-video 底層的 SDL2 改成「從原始碼編譯 + 靜態連結」，不再需要 SDL2.dll
+# （這裡只是追加 feature，Cargo 會把它和 egui-video 的依賴合併）
+sdl2 = { version = "0.37", features = ["bundled", "static-link"] }
+sevenz-rust2 = { version = "0.27", default-features = false }
+unrar = "0.5"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# 讓 debug 模式下的圖片解碼也不要太慢
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[patch.crates-io]
+ffmpeg-the-third = { path = "vendor/ffmpeg-the-third" }
+egui-video = { path = "vendor/egui-video" }

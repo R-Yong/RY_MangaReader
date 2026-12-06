@@ -1,0 +1,38 @@
+# 這個 CI 只做「不需要編譯 FFmpeg」的檢查：格式、相依漏洞、授權／來源。
+# 完整編譯需要 FFmpeg 靜態函式庫（Windows 用 vcpkg 約 30 分鐘、macOS 自行編譯），
+# 所以編譯與打包在本機執行（見 BUILDING.md）。未測試過：第一次推上 GitHub 後請看 Actions 頁籤的結果。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"   # 每週一檢查是否有新的相依漏洞
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/audit@v1
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses sources bans

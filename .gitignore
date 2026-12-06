@@ -1,0 +1,40 @@
+# Rust
+/target/
+*.rs.bk
+*.bak
+*.tmp
+*.temp
+*.swp
+*.swo
+*.orig
+*.rej
+*~
+!vendor/**/Cargo.toml.orig
+
+# Local secrets and environment-specific files
+.env
+.env.*
+!.env.example
+*.log
+
+# Local development diff retained on disk but not intended for publication
+/feature.diff
+
+# Build and release output
+/dist/
+/release/*
+!/release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip
+
+/.ffmpeg-build/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# IDE and editor settings
+.vscode/
+.idea/
+
+# Local macOS packaging script
+/package-macos.sh
+/tools/make-release-macos.sh

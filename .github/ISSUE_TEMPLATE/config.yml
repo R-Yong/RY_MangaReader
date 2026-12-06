@@ -1,0 +1,6 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞通報（請私下通報）
+    url: https://github.com/R-Yong/RY_MangaReader/security/advisories/new
+    about: 請把 R-Yong/RY_MangaReader 換成你的帳號與儲存庫名稱。可能被利用的漏洞請不要公開發 Issue。
+

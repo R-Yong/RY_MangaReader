@@ -1,0 +1,3 @@
+# 讓 vcpkg crate 使用「靜態函式庫 + 動態 CRT」的 triplet
+[env]
+VCPKGRS_TRIPLET = { value = "x64-windows-static-md", force = true }

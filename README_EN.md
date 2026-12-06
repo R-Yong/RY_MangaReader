@@ -1,0 +1,253 @@
+# RY MangaReader
+
+A comic, image, PDF, and video reader for Windows x64, written in Rust with egui.
+
+RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) and SDL2 are statically linked. See the [License](#license) section and `THIRD_PARTY_NOTICES.md` for third-party license information.
+
+## Features
+
+- Supports JPG, PNG, GIF, BMP, and WebP images.
+- Supports PDF reading with page-by-page rendering and thumbnail previews.
+- Supports video formats including WebM, FLV, MPG/MPEG, MKV, AVI, WMV, RMVB, MP4, and MOV, using FFmpeg for decoding.
+- Supports folders and ZIP / CBZ, RAR / CBR, and 7z / CB7 archives.
+- Folder tree and file list on the left, with thumbnail browsing on the right.
+- Sort files by name, type, or modification date, in ascending or descending order.
+- Automatically saves settings and reading progress.
+- Supports single-page and double-page viewing, separate cover display, and left-to-right / right-to-left page arrangement.
+- Supports image viewing and animated GIF / animated WebP playback.
+- Supports video playback, volume control, seeking, and fast forward / rewind.
+
+### Data Storage Locations
+
+- Settings and reading progress: `%APPDATA%\RY_MangaReader\state.txt`
+- Thumbnail disk cache: `%LOCALAPPDATA%\RY_MangaReader\thumbnail_cache`
+  - Maximum size: 3 GB.
+  - Can be cleared from **File → Delete Thumbnail Cache**.
+- Temporary files used when extracting RAR / 7z archives are stored in randomly named folders under `%TEMP%`, with names beginning with `RY_MangaReader-`.
+  - These folders are removed when the archive is closed or the application exits.
+
+## Download and Installation
+
+Go to the GitHub Releases page and download the latest version.
+
+**Windows x64**
+
+1. Download `RY_MangaReader2.0.0.zip`.
+2. Extract the ZIP archive.
+3. Run `RY_MangaReader.exe`.
+
+The Microsoft Visual C++ Redistributable (x64) is required. If the application reports that `VCRUNTIME140.dll` is missing, install the redistributable first.
+
+## User Interface
+
+### Upper Left: Folder Tree
+
+- Displays the folder hierarchy.
+- Select a folder to switch to it and show its thumbnails on the right.
+
+### Lower Left: Current Folder Contents
+
+- Displays images, PDFs, archives, and subfolders.
+- Select a file to open it, or select a folder to enter it.
+- Select `..` to go up one directory.
+- When an archive is open, this list displays the files inside the archive. Select an item to jump to that page.
+- Select `..` while browsing an archive to close it and return to thumbnail browsing.
+- Sorting options are available at the top of the list.
+
+### Right Side: Thumbnails and Reading View
+
+When no file is open, the right side displays thumbnails for images, videos, PDFs, archives, and folders.
+
+- Video thumbnails use the first frame.
+- PDF thumbnails show the first page.
+- Folder thumbnails use the first image found inside the folder.
+- Double-click a thumbnail to open the file or enter the folder.
+- Hover over a thumbnail to see its modification date and file size.
+- Adjust thumbnail size using the control in the upper-right corner.
+
+When a file is opened, the right side switches to the reading or video playback view.
+
+## Controls
+
+| Key / Action | Function |
+|---|---|
+| `→` / Space | Next page; advances one spread in double-page mode |
+| `←` | Previous page; goes back one spread in double-page mode |
+| `Shift + ←` / `Shift + →` | Move one page or one spread, depending on the current viewing mode |
+| `PageDown` / `PageUp` | Move forward / backward by 10 pages; stops at the first or last page |
+| `Home` / `End` | First page / last page |
+| Click the left / right side of the viewing area | Previous page / next page |
+| `←` `→` `↑` `↓` (thumbnail browsing) | Move the selection; the view scrolls automatically |
+| `Enter` (thumbnail browsing) | Open the selected file |
+| `Home` / `End` (thumbnail browsing) | Select the first / last item |
+| `Backspace` | While viewing an image, archive, or folder: close it and return to thumbnails. While browsing thumbnails: go to the parent folder and select the folder just left |
+| `F5` | Refresh the current folder |
+| `S` | Toggle double-page view (single-page view is the default) |
+| `R` | Change double-page arrangement (right-to-left / left-to-right); affects only the left-right placement of the two pages |
+| `C` | Toggle separate cover display; in double-page mode, the cover is displayed alone with a blank page beside it |
+| `1` / `2` / `3` | Fit to window / fit to width / original size |
+| `F11` | Toggle fullscreen |
+| `Ctrl + O` | Open file |
+| `P` | After opening an image, archive, or folder: start / pause / resume forward slideshow. If reverse playback is active, pressing `P` switches to forward playback |
+| `Ctrl + P` | Start / pause / resume reverse slideshow. If forward playback is active, pressing `Ctrl + P` switches to reverse playback |
+| `Ctrl + ←` / `Ctrl + →` | Switch to the previous / next file, folder, or video. Holding the keys does not repeatedly skip items |
+
+### Video Playback Controls
+
+- `←` / `→`: Rewind / fast-forward by 1 second per press; holding the key continues seeking.
+- `↑` / `↓`: Adjust volume.
+- Bottom volume slider: Adjust volume.
+- Space or clicking the video: Pause / resume playback.
+- Scroll the mouse wheel over the video: Adjust volume (scroll up to increase, down to decrease).
+- Bottom progress bar: Drag to seek.
+- `|<` / `>|`: Switch to the previous / next video in the same folder.
+
+Video volume is retained when switching between videos and is remembered after restarting the application.
+
+**Note: Videos cannot be played directly from inside archives.**
+
+### Other Reading Behavior
+
+- Landscape pages (width greater than height) are automatically displayed as single pages.
+- Reading progress, the last browsed folder, double-page mode, cover display, page direction, zoom, and sorting preferences are saved.
+
+## Continuous Reading
+
+- At the last page, pressing **Next Page** automatically opens the next archive / folder and starts from its first page.
+- At the first page, pressing **Previous Page** opens the previous archive / folder and starts from that source's first page.
+- The order of next / previous sources follows the current sorting settings:
+  - When reading an archive, navigation switches between archives in the same folder.
+  - When reading a folder, navigation switches between other folders at the same directory level.
+- Folders and archives that contain no images are skipped automatically.
+- The status bar displays a message when the first or last item has been reached.
+- A delay of approximately 0.5 seconds is applied between source switches to prevent holding a key from skipping through multiple books.
+
+## Sorting
+
+Sorting is applied consistently to the left-side file list, thumbnails, and page order when browsing folders or individual images.
+
+- Sort by name, type, or modification date.
+- Each sorting method supports ascending and descending order.
+- Type is determined by file extension; files of the same type are then sorted by name.
+- Folders are always listed before files.
+- Pages inside ZIP / RAR / 7z archives are sorted naturally by filename. For example, `page2` comes before `page10`.
+
+## Known Limitations
+
+### Archives
+
+- RAR / 7z thumbnails use the first image in the archive's internal order. This may differ from the first image after sorting.
+- Thumbnail generation may take longer for large archives or when large non-image files appear before the first image.
+- Password-protected archives, split archives, LZH, and CAB are not currently supported.
+- Videos inside archives cannot be played.
+
+### Images and Animation
+
+- GIF animations play automatically and restart from the beginning when changing pages.
+- To prevent excessive memory use, GIFs with too many frames or very large dimensions are only played partially, up to approximately 300 frames.
+- Animated GIF and animated WebP playback are supported.
+- Slideshow playback waits for the current page's animation to finish before moving to the next page.
+- Animated thumbnails display only the first frame.
+
+### PDF
+
+- PDF rendering is implemented in pure Rust.
+- Password-protected PDFs are not currently supported.
+- Some advanced transparency effects or non-embedded fonts may not render correctly.
+- Maximum PDF file size: 256 MiB.
+- Maximum number of pages: 20,000.
+- Pages are rendered in the background, with a maximum width or height of 4096 pixels.
+
+### Video
+
+- Video decoding uses a minimal FFmpeg build statically linked into the application.
+- The build includes only FFmpeg's built-in decoders and does not include third-party libraries such as libvpx or dav1d.
+- As a result, some video codecs may not be playable; for example, AV1 may not be supported.
+- Actual playback support depends on the video's encoding format and the decoders included in the build.
+
+## Building
+
+### Development Environment
+
+- Rust: https://rustup.rs
+- Windows x64: Visual Studio Build Tools are also required. Install the **Desktop development with C++** workload (required for RAR support).
+
+### FFmpeg and SDL2
+
+- Windows x64 uses FFmpeg 7.1.5 with static linking.
+- FFmpeg is built under the LGPL 2.1-or-later license, with GPL, nonfree, and version3 components disabled.
+- SDL2 is built using the bundled configuration provided by `egui-video`.
+- Windows builds use the vcpkg `x64-windows-static-md` triplet and an FFmpeg overlay port.
+
+For complete build instructions, see `BUILDING.md`.
+
+## Distribution
+
+FFmpeg and SDL2 are statically linked. The Windows x64 executable still requires the Microsoft Visual C++ Redistributable (for example, `VCRUNTIME140.dll`).
+
+When redistributing the application, include the applicable license files and third-party notices. See the [License](#license) section and `THIRD_PARTY_NOTICES.md`.
+
+## License
+
+<!-- LICENSE:START -->
+This project is licensed under the Mozilla Public License 2.0 (MPL-2.0), which provides file-level copyleft and includes patent license provisions.
+
+Copyright (c) 2026 R-Yong
+<!-- LICENSE:END -->
+
+MPL-2.0 applies only to this project's own source code. Third-party components remain subject to their respective licenses. See `THIRD_PARTY_NOTICES.md` and the accompanying license files.
+
+### FFmpeg
+
+The Windows x64 version of this software uses FFmpeg 7.1.5 libraries, including:
+
+- libavcodec
+- libavformat
+- libavutil
+- libavfilter
+- libavdevice
+- libswscale
+- libswresample
+
+FFmpeg is licensed under LGPL 2.1-or-later and is statically linked into the executable.
+
+A corresponding FFmpeg 7.1.5 source ZIP is provided separately for users to obtain and inspect. Verification that the source package corresponds to the released executable, the ability to relink the application, and compliance with LGPL distribution requirements should be assessed against the actual released source, build materials, and license documents. Providing the source package alone does not mean that all of these matters have been fully verified.
+
+FFmpeg is not developed by this project. FFmpeg is a trademark of Fabrice Bellard.
+
+### Other Third-Party Components
+
+- This software is based in part on the work of the Independent JPEG Group.
+- **UnRAR**: RAR extraction uses RARLAB's UnRAR source code, compiled through the `unrar` crate. It may be used for extraction, but must not be used to recreate the RAR compression algorithm. Copyright belongs to Alexander Roshal.
+
+The main third-party packages and their versions are listed in `THIRD_PARTY_NOTICES.md` and `SBOM.spdx.json`. Refer to each package's own license for its applicable terms.
+
+You can generate a package license list using:
+
+```powershell
+cargo install cargo-license
+cargo license
+```
+
+Or:
+
+```powershell
+cargo install cargo-about
+```
+
+Major third-party packages include:
+
+- **GUI**: egui, eframe
+- **Images**: image
+- **Archives**: zip, unrar, sevenz-rust2
+- **File dialogs**: rfd
+- **Date and encoding**: chrono, encoding_rs
+- **Video**: egui-video, ffmpeg-the-third, SDL2 (audio)
+
+This reader was independently designed and written based on its intended functionality. It does not include code, icons, or assets from other reading applications.
+
+## SHA256
+
+```text
+SHA256: [Paste the SHA256 hash of RY_MangaReader2.0.0.zip here]
+```
