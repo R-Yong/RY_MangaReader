@@ -1,3 +1,4 @@
+[繁體中文](README.md) | [English](README_EN.md)
 # RY MangaReader
 
 A comic, image, PDF, and video reader for Windows x64, written in Rust with egui.
