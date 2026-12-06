@@ -135,7 +135,7 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 - 資料夾永遠排在檔案前面。
 - ZIP / RAR / 7z 內部的頁面一律依檔名自然排序，例如 `page2` 會排在 `page10` 前面。
 
-## 已知限制
+## 限制
 
 ### 壓縮檔
 
@@ -166,6 +166,12 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 - 僅包含 FFmpeg 自帶的解碼器，不含 libvpx、dav1d 等第三方函式庫。
 - 因此部分編碼格式可能無法播放，例如 AV1。
 - 實際播放能力取決於影片所使用的編碼格式與內建解碼器。
+
+### 無網路功能
+- 本軟體為純單機應用程式，所有操作均在使用者本機裝置上進行
+- 使用者不需要也不能提供帳號或密碼。
+- 軟體不具備網路內容瀏覽功能，無法連線觀看線上漫畫、圖片或影片
+- 僅支援開啟及閱讀儲存在本機裝置中的檔案。
 
 ## 建置
 
