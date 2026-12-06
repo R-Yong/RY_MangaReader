@@ -166,6 +166,10 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - As a result, some video codecs may not be playable; for example, AV1 may not be supported.
 - Actual playback support depends on the video's encoding format and the decoders included in the build.
 
+### Offline Operation and Network Limitations
+
+This software is a standalone, offline application. All operations are performed locally on the user's device, and no user account or password is provided or required. It does not support online content browsing or streaming, and cannot access comics, images, or videos hosted on the internet. It only supports opening and viewing files stored locally on the user's device.
+
 ## Building
 
 ### Development Environment
