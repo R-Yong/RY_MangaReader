@@ -1,6 +1,7 @@
+[繁體中文](README.md) | [English](README_EN.md)
 # RY MangaReader
 
-以 Rust 和 egui 開發的漫畫、圖片、PDF 與影片閱讀器。
+致敬MangaMeeyaCE，透過生成式AI以Rust語言及egui製作，用來看圖、壓縮檔及影片的閱讀器
 
 **RY MangaReader** is a comic, image, PDF, and video reader for Windows x64, written in Rust with egui.
 
