@@ -35,13 +35,20 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 
 **Windows x64**
 
-1. 下載 `RY_MangaReader2.0.0.zip`。
+1. 下載 `RY_MangaReader-2.0.0-Windows-x64.zip`。
 2. 解壓縮 ZIP 檔案。
 3. 執行 `RY_MangaReader.exe`。
 
 需要安裝 Microsoft Visual C++ 可轉散布套件（x64）。如果開啟時提示缺少 `VCRUNTIME140.dll`，請先安裝該套件。
 
+RY_MangaReader-2.0.0-Windows-x64.zip
+
+SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
+
 ## 畫面介紹
+
+<img width="2168" height="1433" alt="a" src="https://github.com/user-attachments/assets/da8970f8-e6a8-4fe3-9b06-08a0fc615195" />
+<img width="2119" height="1373" alt="b" src="https://github.com/user-attachments/assets/d0d7e45d-c577-40b8-a53b-978e07b0f9ed" />
 
 ### 左上：樹狀資料夾
 
