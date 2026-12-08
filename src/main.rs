@@ -288,8 +288,7 @@ fn decode_gif_frames(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, Duration)>> 
     limits.max_alloc = Some(MAX_ANIM_PIXELS.saturating_mul(4));
     decoder.set_limits(limits).ok()?;
     let canvas_pixels = u64::from(gw) * u64::from(gh);
-    let max_frames = (MAX_ANIM_PIXELS / canvas_pixels)
-        .min(MAX_ANIM_FRAMES as u64) as usize;
+    let max_frames = (MAX_ANIM_PIXELS / canvas_pixels).min(MAX_ANIM_FRAMES as u64) as usize;
     let mut out: Vec<(egui::ColorImage, Duration)> = Vec::new();
     let mut pixels: u64 = 0;
     for frame in decoder.into_frames().take(max_frames) {
@@ -341,8 +340,7 @@ fn decode_webp_frames(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, Duration)>>
         return None;
     }
     let canvas_pixels = u64::from(w) * u64::from(h);
-    let max_frames = (MAX_ANIM_PIXELS / canvas_pixels)
-        .min(MAX_ANIM_FRAMES as u64) as usize;
+    let max_frames = (MAX_ANIM_PIXELS / canvas_pixels).min(MAX_ANIM_FRAMES as u64) as usize;
 
     let mut out = Vec::new();
     let mut pixels = 0_u64;
@@ -384,10 +382,6 @@ struct PageImage {
 }
 
 impl PageImage {
-    fn size(&self) -> egui::Vec2 {
-        self.frames[0].0.size_vec2()
-    }
-
     /// 播放了 elapsed 這麼久之後該顯示哪一格，以及距離下一格還有多久（靜態圖回傳 None）
     fn frame_at(
         &self,
@@ -987,7 +981,11 @@ impl PdfParseCache {
         pdf_debug!("PDF_CACHE_INSERT file={} entries={}", file, count);
         #[cfg(debug_assertions)]
         if let Some(path) = evicted.as_ref() {
-            pdf_debug!("PDF_CACHE_EVICT file={} entries={}", pdf_file_name(path), count);
+            pdf_debug!(
+                "PDF_CACHE_EVICT file={} entries={}",
+                pdf_file_name(path),
+                count
+            );
         }
         Some((count, evicted))
     }
@@ -1125,10 +1123,7 @@ impl Drop for PdfLoader {
     }
 }
 
-fn load_pdf_for_cache(
-    request: &PdfLoadRequest,
-    cache: &PdfParseCache,
-) -> PdfLoadOutcome {
+fn load_pdf_for_cache(request: &PdfLoadRequest, cache: &PdfParseCache) -> PdfLoadOutcome {
     #[cfg(debug_assertions)]
     let file = pdf_file_name(&request.path);
     let current_key = match pdf_cache_key(&request.path) {
@@ -2513,16 +2508,17 @@ impl Language {
 
     fn about_text(
         self,
+        version: &str,
         cache: String,
         thumb_count: usize,
         thumb_bytes: String,
         cache_location: String,
     ) -> (&'static str, String) {
         let body = match self {
-            Self::TraditionalChinese => format!("版本：2.0\n快取用量：約 {cache}\n縮圖暫存檔：{thumb_count} 個，{thumb_bytes}\n縮圖暫存檔位置：{cache_location}\n程式語言：Rust\n需求提供者：R-Yong\n本程式由生成式 AI 協助製作。"),
-            Self::SimplifiedChinese => format!("版本：2.0\n缓存用量：约 {cache}\n缩略图缓存文件：{thumb_count} 个，{thumb_bytes}\n缩略图缓存文件位置：{cache_location}\n编程语言：Rust\n需求提供者：R-Yong\n本程序由生成式 AI 协助制作。"),
-            Self::English => format!("Version: 2.0\nCache usage: approx. {cache}\nThumbnail cache files: {thumb_count}, {thumb_bytes}\nThumbnail cache location: {cache_location}\nProgramming language: Rust\nRequirements provided by: R-Yong\nThis application was made with generative AI assistance."),
-            Self::Japanese => format!("バージョン：2.0\nキャッシュ使用量：約 {cache}\nサムネイルキャッシュ：{thumb_count} 個、{thumb_bytes}\nサムネイル一時ファイルの場所：{cache_location}\nプログラミング言語：Rust\n要件提供者：R-Yong\n本アプリは生成 AI の支援を受けて作成されました。"),
+            Self::TraditionalChinese => format!("版本：{version}\n快取用量：約 {cache}\n縮圖暫存檔：{thumb_count} 個，{thumb_bytes}\n縮圖暫存檔位置：{cache_location}\n程式語言：Rust\n需求提供者：R-Yong\n本程式由生成式 AI 協助製作。"),
+            Self::SimplifiedChinese => format!("版本：{version}\n缓存用量：约 {cache}\n缩略图缓存文件：{thumb_count} 个，{thumb_bytes}\n缩略图缓存文件位置：{cache_location}\n编程语言：Rust\n需求提供者：R-Yong\n本程序由生成式 AI 协助制作。"),
+            Self::English => format!("Version: {version}\nCache usage: approx. {cache}\nThumbnail cache files: {thumb_count}, {thumb_bytes}\nThumbnail cache location: {cache_location}\nProgramming language: Rust\nRequirements provided by: R-Yong\nThis application was made with generative AI assistance."),
+            Self::Japanese => format!("バージョン：{version}\nキャッシュ使用量：約 {cache}\nサムネイルキャッシュ：{thumb_count} 個、{thumb_bytes}\nサムネイル一時ファイルの場所：{cache_location}\nプログラミング言語：Rust\n要件提供者：R-Yong\n本アプリは生成 AI の支援を受けて作成されました。"),
         };
         let title = match self {
             Self::TraditionalChinese => "關於 RY MangaReader",
@@ -3205,7 +3201,10 @@ fn state_path() -> Option<PathBuf> {
 
 fn write_state_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "settings path has no parent")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "settings path has no parent",
+        )
     })?;
     std::fs::create_dir_all(parent)?;
 
@@ -3456,6 +3455,9 @@ struct App {
     // 閱讀
     book: Option<Book>,
     book_path: Option<PathBuf>,
+    /// Folder media order includes both images and videos; videos split image spreads.
+    folder_media: Vec<FileEntry>,
+    folder_media_pos: Option<usize>,
     page: usize,
     cache: HashMap<usize, Slot>,
     spread: bool,
@@ -3641,6 +3643,8 @@ impl App {
         let mut app = App {
             book: None,
             book_path: None,
+            folder_media: Vec::new(),
+            folder_media_pos: None,
             page: 0,
             cache: HashMap::new(),
             spread,
@@ -3714,6 +3718,19 @@ impl App {
     }
 
     fn open_video(&mut self, path: PathBuf) {
+        if let Some(parent) = path.parent() {
+            if self.folder_media.is_empty() || self.book_path.as_deref() != Some(parent) {
+                self.folder_media = scan_dir(parent)
+                    .into_iter()
+                    .filter(|entry| matches!(entry.kind, EntryKind::Image | EntryKind::Video))
+                    .collect();
+                sort_entries(&mut self.folder_media, self.sort);
+            }
+            self.folder_media_pos = self
+                .folder_media
+                .iter()
+                .position(|entry| entry.path == path);
+        }
         self.close_book();
         if let Err(error) = ffmpeg::init() {
             self.status = format!("無法開啟影片：{error}");
@@ -3736,7 +3753,9 @@ impl App {
             Ok(mut player) => {
                 if let Some(audio) = self.audio_device.as_mut() {
                     if let Err(error) = player.add_audio(audio) {
-                        eprintln!("[audio] stream/decoder/resampler initialization failed: {error:#}");
+                        eprintln!(
+                            "[audio] stream/decoder/resampler initialization failed: {error:#}"
+                        );
                         self.status = format!("影片已開啟，但音訊裝置初始化失敗：{error}");
                     }
                 } else {
@@ -3787,6 +3806,36 @@ impl App {
     }
 
     fn switch_video(&mut self, forward: bool) {
+        if let Some(pos) = self.folder_media_pos {
+            let target_pos = if forward {
+                pos.checked_add(1).filter(|i| *i < self.folder_media.len())
+            } else {
+                pos.checked_sub(1)
+            };
+            if let Some(target_pos) = target_pos {
+                let target = self.folder_media[target_pos].clone();
+                self.folder_media_pos = Some(target_pos);
+                if target.kind == EntryKind::Video {
+                    self.open_video(target.path);
+                } else if let Some(dir) = target.path.parent() {
+                    self.close_book();
+                    match Book::open(dir, self.sort) {
+                        Ok((book, effective, _)) => {
+                            let image_index = match &book {
+                                Book::Folder { files } => {
+                                    files.iter().position(|p| p == &target.path)
+                                }
+                                _ => None,
+                            }
+                            .unwrap_or(0);
+                            self.install_book(book, effective, Some(image_index));
+                        }
+                        Err(error) => self.status = error,
+                    }
+                }
+                return;
+            }
+        }
         let Some(current) = self.book_path.clone() else {
             return;
         };
@@ -3973,6 +4022,11 @@ impl App {
                     .and_then(|c| new_files.iter().position(|f| f == &c))
                     .unwrap_or(0);
                 *files = new_files;
+                self.folder_media = scan_dir(&dir)
+                    .into_iter()
+                    .filter(|entry| matches!(entry.kind, EntryKind::Image | EntryKind::Video))
+                    .collect();
+                sort_entries(&mut self.folder_media, self.sort);
                 self.page = pos;
                 self.reset_pages();
             }
@@ -4122,6 +4176,15 @@ impl App {
                 .unwrap_or_else(|| PathBuf::from("."))
         };
         self.reset_pages();
+        self.folder_media.clear();
+        self.folder_media_pos = None;
+        if let Some(Book::Folder { .. }) = Some(&book) {
+            self.folder_media = scan_dir(&effective)
+                .into_iter()
+                .filter(|entry| matches!(entry.kind, EntryKind::Image | EntryKind::Video))
+                .collect();
+            sort_entries(&mut self.folder_media, self.sort);
+        }
         self.book = Some(book);
         self.book_path = Some(effective);
         self.page = page;
@@ -4324,70 +4387,114 @@ impl App {
             .sum()
     }
 
-    fn page_size(&self, i: usize) -> Option<egui::Vec2> {
-        match self.cache.get(&i) {
-            Some(Slot::Ready(p)) => Some(p.size()),
-            _ => None,
-        }
-    }
-
-    /// 橫向頁面（寬 > 高）視為跨頁大圖，單獨顯示。還沒解碼完的頁面先當作一般頁面。
-    fn is_wide(&mut self, _ctx: &egui::Context, i: usize) -> bool {
-        self.request_page(i);
-        matches!(self.page_size(i), Some(s) if s.x > s.y)
-    }
-
-    /// 目前畫面上顯示哪幾頁（依閱讀順序，先看的在前）
+    /// 目前畫面上顯示哪幾頁（依閱讀順序，先看的在前）。
+    /// 資料夾模式以影片作為分界，每段連續圖片各自從第一張開始兩張配對。
     fn visible_pages(&mut self, _ctx: &egui::Context) -> Vec<usize> {
-        let spread_enabled = self.spread;
         let len = self.book_len();
         if len == 0 {
             return vec![];
         }
-        // Keep a directly selected portrait page aligned to its spread. A
-        // landscape page remains independent, matching the reader's existing
-        // rule that wide artwork is displayed on its own.
         let requested = self.page.min(len - 1);
-        self.request_page(requested);
-        let requested_is_wide = self.is_wide(_ctx, requested);
-        let candidate =
-            reader_layout::group_start(requested, len, spread_enabled, self.cover_alone);
-        let candidate_is_wide =
-            spread_enabled && candidate != requested && self.is_wide(_ctx, candidate);
-        let p = if spread_enabled && !requested_is_wide && !candidate_is_wide {
-            candidate
-        } else {
-            requested
-        };
-        self.page = p;
-        self.request_page(p);
-        if !spread_enabled || (self.cover_alone && p == 0) {
-            return vec![p];
+        if !self.spread {
+            self.page = requested;
+            self.request_page(requested);
+            return vec![requested];
         }
-        // 這一頁還沒解碼完：先當單頁，好了再重新計算
-        let Some(sp) = self.page_size(p) else {
-            return vec![p];
-        };
-        if sp.x > sp.y {
-            return vec![p];
-        }
-        let group = reader_layout::group_pages(p, len, spread_enabled, self.cover_alone);
-        for &i in group.iter().skip(1) {
-            self.request_page(i);
-            // 橫向跨頁圖獨立顯示；解碼未完成時暫按一般頁面成組。
-            if matches!(self.page_size(i), Some(s) if s.x > s.y) {
-                return vec![p];
+
+        // 普通資料夾：影片會切斷圖片配對；壓縮檔與 PDF 繼續使用一般連續配對。
+        if let Some(Book::Folder { files }) = &self.book {
+            let files = files.clone();
+            let selected = files[requested].clone();
+            let media = self.folder_media.clone();
+            if let Some(media_pos) = media.iter().position(|entry| entry.path == selected) {
+                let mut run_start = media_pos;
+                while run_start > 0 && media[run_start - 1].kind == EntryKind::Image {
+                    run_start -= 1;
+                }
+                let mut run_end = media_pos + 1;
+                while run_end < media.len() && media[run_end].kind == EntryKind::Image {
+                    run_end += 1;
+                }
+                let offset = media_pos - run_start;
+                let cover_is_alone = self.cover_alone && run_start == 0;
+                let group_start = if cover_is_alone {
+                    if offset == 0 {
+                        run_start
+                    } else {
+                        run_start + 1 + ((offset - 1) / 2) * 2
+                    }
+                } else {
+                    run_start + (offset / 2) * 2
+                };
+                let group_size = if cover_is_alone && group_start == run_start {
+                    1
+                } else {
+                    2
+                };
+                let group_end = (group_start + group_size).min(run_end);
+                let mut pages = Vec::new();
+                for entry in &media[group_start..group_end] {
+                    if let Some(index) = files.iter().position(|path| path == &entry.path) {
+                        pages.push(index);
+                    }
+                }
+                if !pages.is_empty() {
+                    self.page = pages[0];
+                    for &i in &pages {
+                        self.request_page(i);
+                    }
+                    return pages;
+                }
             }
         }
-        group
+
+        let pages = reader_layout::group_pages(requested, len, true, self.cover_alone);
+        self.page = pages.first().copied().unwrap_or(requested);
+        for &i in &pages {
+            self.request_page(i);
+        }
+        pages
     }
 
     fn go_next(&mut self, ctx: &egui::Context) {
+        if let (Some(Book::Folder { files }), Some(dir)) = (&self.book, self.book_path.clone()) {
+            let files = files.clone();
+            let current = files.get(self.page).cloned();
+            if let Some(current) = current {
+                let pos = self
+                    .folder_media
+                    .iter()
+                    .position(|entry| entry.path == current);
+                if let Some(pos) = pos {
+                    let current_group = self.visible_pages(ctx);
+                    let last_path = current_group
+                        .last()
+                        .and_then(|i| files.get(*i))
+                        .cloned()
+                        .unwrap_or(current);
+                    let last_pos = self
+                        .folder_media
+                        .iter()
+                        .position(|entry| entry.path == last_path)
+                        .unwrap_or(pos);
+                    if let Some(next) = self.folder_media.get(last_pos + 1).cloned() {
+                        if next.kind == EntryKind::Video {
+                            self.folder_media_pos = Some(last_pos + 1);
+                            self.open_video(next.path);
+                        } else if let Some(index) = files.iter().position(|path| path == &next.path)
+                        {
+                            self.page = index;
+                        }
+                        return;
+                    }
+                }
+            }
+            let _ = dir;
+        }
         let n = self.visible_pages(ctx).len().max(1);
         if self.page + n < self.book_len() {
             self.page += n;
         } else {
-            // 已經是最後一頁：切到下一個壓縮檔 / 資料夾
             self.switch_book(true);
         }
     }
@@ -4408,9 +4515,44 @@ impl App {
     }
 
     fn go_prev(&mut self, ctx: &egui::Context) {
+        if let (Some(Book::Folder { files }), Some(_dir)) = (&self.book, self.book_path.clone()) {
+            let files = files.clone();
+            let current = files.get(self.page).cloned();
+            if let Some(current) = current {
+                if let Some(pos) = self
+                    .folder_media
+                    .iter()
+                    .position(|entry| entry.path == current)
+                {
+                    let current_group = self.visible_pages(ctx);
+                    let first_path = current_group
+                        .first()
+                        .and_then(|i| files.get(*i))
+                        .cloned()
+                        .unwrap_or(current);
+                    let first_pos = self
+                        .folder_media
+                        .iter()
+                        .position(|entry| entry.path == first_path)
+                        .unwrap_or(pos);
+                    if first_pos > 0 {
+                        let prev = self.folder_media[first_pos - 1].clone();
+                        if prev.kind == EntryKind::Video {
+                            self.folder_media_pos = Some(first_pos - 1);
+                            self.open_video(prev.path);
+                        } else if let Some(index) = files.iter().position(|path| path == &prev.path)
+                        {
+                            self.page = index;
+                        }
+                        return;
+                    }
+                    self.switch_book(false);
+                    return;
+                }
+            }
+        }
         let p = self.page;
         if p == 0 {
-            // 已經是第一頁：切到上一個壓縮檔 / 資料夾
             self.switch_book(false);
             return;
         }
@@ -4418,21 +4560,8 @@ impl App {
             self.page = p - 1;
             return;
         }
-        let previous =
-            reader_layout::previous_group_start(p, self.book_len(), true, self.cover_alone);
-        if let Some(previous) = previous {
-            // Keep landscape pages as singleton groups. For portrait pages,
-            // use the same group calculation as display and direct selection.
-            if !self.is_wide(ctx, previous) && !self.is_wide(ctx, p - 1) {
-                self.page = previous;
-                return;
-            }
-        }
-        let pair_ok = p >= 2
-            && (p - 2 >= 1 || !self.cover_alone)
-            && !self.is_wide(ctx, p - 2)
-            && !self.is_wide(ctx, p - 1);
-        self.page = if pair_ok { p - 2 } else { p - 1 };
+        self.page = reader_layout::previous_group_start(p, self.book_len(), true, self.cover_alone)
+            .unwrap_or(p - 1);
     }
 
     /// 和目前這本同層的所有「書」（依目前排序）：
@@ -5522,7 +5651,9 @@ impl eframe::App for App {
             if key(egui::Key::R) {
                 self.rtl = !self.rtl;
             }
-            if key(egui::Key::C) {
+            // C：只在雙頁模式的第一組（第一張圖片）切換封面單獨顯示。
+            // visible_pages() 會將 self.page 正規化為目前組的起始索引。
+            if key(egui::Key::C) && self.spread && self.page == 0 {
                 self.cover_alone = !self.cover_alone;
             }
             if key(egui::Key::Num1) {
@@ -5912,6 +6043,7 @@ impl eframe::App for App {
                     None => (0, 0, 0),
                 };
                 let (title, body) = self.state.language.about_text(
+                    env!("CARGO_PKG_VERSION"),
                     format_cache_size(cache),
                     count,
                     format_cache_size(bytes),
