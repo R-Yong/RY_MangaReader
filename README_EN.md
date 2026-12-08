@@ -39,9 +39,9 @@ Go to the GitHub Releases page and download the latest version.
 
 The Microsoft Visual C++ Redistributable (x64) is required. If the application reports that `VCRUNTIME140.dll` is missing, install the redistributable first.
 
-RY_MangaReader-2.0.0-Windows-x64.zip
+RY_MangaReader-2.0.1-Windows-x64.zip 
 
-SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
+SHA-256: 153DF0EDA2FBFEC6ECB566E7A6E9F7D8E73330E3A864B0D20C4B229DDAD3C189
 
 ## User Interface
 
