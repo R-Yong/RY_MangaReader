@@ -41,9 +41,9 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 
 需要安裝 Microsoft Visual C++ 可轉散布套件（x64）。如果開啟時提示缺少 `VCRUNTIME140.dll`，請先安裝該套件。
 
-RY_MangaReader-2.0.0-Windows-x64.zip
+RY_MangaReader-2.0.1-Windows-x64.zip 
 
-SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
+SHA-256: 153DF0EDA2FBFEC6ECB566E7A6E9F7D8E73330E3A864B0D20C4B229DDAD3C189
 
 ## 畫面介紹
 
