@@ -258,8 +258,4 @@ Major third-party packages include:
 
 This reader was independently designed and written based on its intended functionality. It does not include code, icons, or assets from other reading applications.
 
-## SHA256
 
-```text
-SHA256: [Paste the SHA256 hash of RY_MangaReader2.0.0.zip here]
-```
