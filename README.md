@@ -262,8 +262,4 @@ cargo install cargo-about
 本專案是依功能自行設計與撰寫的閱讀器，不包含其他閱讀軟體的程式碼、圖示或素材。
 
 
-## SHA256
 
-```text
-請在此填入 RY_MangaReader2.0.0.zip 的 SHA256
-```
