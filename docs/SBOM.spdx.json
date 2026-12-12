@@ -5,7 +5,7 @@
  "name": "RY MangaReader 2.1.0 SBOM",
  "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.1.0-0198a422b5e5a6bf",
  "creationInfo": {
-  "created": "2026-12-12T03:16:51Z",
+  "created": "2026-12-12T04:11:34Z",
   "creators": [
    "Tool: tools_gen_sbom.py (generated from Cargo.lock)"
   ],
@@ -8886,13 +8886,20 @@
   {
    "SPDXID": "SPDXRef-Package-SDL2",
    "name": "SDL2 (bundled by sdl2-sys)",
-   "versionInfo": "NOASSERTION",
-   "downloadLocation": "NOASSERTION",
+   "versionInfo": "2.32.10",
+   "downloadLocation": "https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz",
    "filesAnalyzed": false,
    "licenseConcluded": "NOASSERTION",
-   "licenseDeclared": "NOASSERTION",
+   "licenseDeclared": "Zlib",
    "copyrightText": "NOASSERTION",
-   "comment": "靜態連結；一般為 zlib license，版本待查 sdl2-sys 0.37.0 原始碼。"
+   "comment": "靜態連結；sdl2-sys 0.39.0 內附的 SDL 2.32.10 原始碼（SDL_version.h）。HIDAPI 採其 BSD 授權選項。",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:generic/sdl2@2.32.10"
+    }
+   ]
   }
  ],
  "relationships": [

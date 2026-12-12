@@ -98,14 +98,17 @@ When a file is opened, the right side switches to the reading or video playback 
 | `Shift + ←` / `Shift + →` | Move one page or one spread, depending on the current viewing mode |
 | `PageDown` / `PageUp` | Move forward / backward by 10 pages; stops at the first or last page |
 | `Home` / `End` | First page / last page |
-| Click the left / right mouse button | Previous page / next page |
+| Left / right mouse button (while reading) | Next page / previous page |
 | `←` `→` `↑` `↓` (thumbnail browsing) | Move the selection; the view scrolls automatically |
 | `Enter` (thumbnail browsing) | Open the selected file |
 | `Home` / `End` (thumbnail browsing) | Select the first / last item |
 | `Backspace` | While viewing an image, archive, or folder: close it and return to thumbnails. While browsing thumbnails: go to the parent folder and select the folder just left |
 | `Esc` | In fullscreen: exit fullscreen. While reading or playing: close and return to thumbnails |
-| `Delete` | While browsing thumbnails: delete the selected item. While viewing folder images or playing a video: delete the current file (a confirmation prompt appears first) |
-| `Ctrl + X` / `Ctrl + C` / `Ctrl + V` (thumbnail browsing) | Cut / copy / paste the selected item |
+| `Delete` | While browsing thumbnails: delete the selected item. While viewing folder images or playing a video: delete the current file (a confirmation prompt appears first; items go to the Recycle Bin) |
+| `Enter` / `Esc` (delete confirmation) | Confirm / cancel the deletion |
+| `Ctrl + X` (thumbnail browsing) | Cut the selected item |
+| `Ctrl + C` (thumbnail browsing) | Copy the selected item |
+| `Ctrl + V` (thumbnail browsing) | Paste into the current folder (renamed automatically if the name exists; never overwrites) |
 | Middle mouse button (while reading) | Toggle the magnifier |
 | `F5` | Refresh the current folder |
 | `S` | Toggle double-page view (single-page view is the default) |

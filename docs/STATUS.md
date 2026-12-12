@@ -75,7 +75,7 @@
 | T-09 | ffmpeg 原始碼壓縮檔被追蹤進 git | `release/` 下約 38 MB，倉庫會持續變大，建議改放 GitHub Release 附件。**2026-12-12 查核**：2.0.0、2.0.1 的 Release 都沒有附原始碼，目前公開取得 FFmpeg 原始碼的唯一管道就是倉庫裡這個檔案，所以在 Release 附件補上之前不可移除，也不可改寫 git 歷史。另外 `docs/FFmpeg_LICENSING.md`、`docs/LICENSE_STATUS.md`、`THIRD_PARTY_NOTICES.md` 寫它「在被忽略的本機目錄、未上傳」，與實際（已追蹤並推上 GitHub）不符 |
 | T-10 | ~~Dependabot 沒有排除 eframe / egui~~ | **已處理（2026-12-12，待驗證）**：`.github/dependabot.yml` 對 `eframe` 與 `egui*` 加入 ignore（major 與 minor，保留 patch）。推上 GitHub 後確認 Dependabot 不再開 0.38 的 PR；已開著的舊 PR 要手動關閉 |
 | T-11 | ~~專案根目錄殘留檔案~~ | **已處理（2026-12-12）**：`src/main.rs.bak` 與 `feature.diff` 已移到資源回收桶 |
-| T-12 | README 與實際點擊操作不符 | README 寫「點畫面左／右側翻頁」，實際是左鍵一律下一頁、右鍵一律上一頁。**由作者手動處理，Claude Code 不要動**。2026-12-12 作者已改為「點滑鼠左／右鍵｜上一頁／下一頁」，但對應順序與程式相反（程式是左鍵下一頁），待作者確認 |
+| T-12 | README 與實際點擊操作不符 | README 寫「點畫面左／右側翻頁」，實際是左鍵一律下一頁、右鍵一律上一頁。**由作者手動處理，Claude Code 不要動**。2026-12-12 作者確認程式行為正確，依作者指示改為「滑鼠左鍵／右鍵（閱讀時）｜下一頁／上一頁」（中英文），**已處理** |
 | T-13 | 發布前：版本號與文件同步 | 見下方第六節 |
 
 ---

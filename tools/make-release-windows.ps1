@@ -1,4 +1,4 @@
-# Create the Windows x64 GitHub Release ZIP from an already prepared build.
+﻿# Create the Windows x64 GitHub Release ZIP from an already prepared build.
 # This script intentionally refuses to overwrite prior release output.
 param([string]$Version = "")
 $ErrorActionPreference = "Stop"
@@ -34,9 +34,10 @@ $requiredFiles = @(
     (Join-Path $root "release-templates\README-in-release-zip.txt"),
     (Join-Path $licenseSource "native\FFmpeg-7.1.5\COPYING.LGPLv2.1"),
     (Join-Path $licenseSource "native\FFmpeg-7.1.5\LICENSE.md"),
-    (Join-Path $licenseSource "native\SDL2-2.26.4\LICENSE.txt"),
-    (Join-Path $licenseSource "native\SDL2-2.26.4\HIDAPI-LICENSE-BSD.txt"),
-    (Join-Path $licenseSource "native\SDL2-2.26.4\HIDAPI-LICENSE-OPTIONS.txt"),
+    (Join-Path $licenseSource "native\SDL2-2.32.10\LICENSE.txt"),
+    (Join-Path $licenseSource "native\SDL2-2.32.10\HIDAPI-LICENSE-BSD.txt"),
+    (Join-Path $licenseSource "native\SDL2-2.32.10\HIDAPI-LICENSE-OPTIONS.txt"),
+    (Join-Path $licenseSource "native\dav1d-1.5.1\COPYING"),
     (Join-Path $licenseSource "native\UnRAR-0.5.8\license.txt"),
     (Join-Path $licenseSource "native\UnRAR-0.5.8\acknow.txt"),
     (Join-Path $licenseSource "fonts\epaint_default_fonts-0.29.1\emoji-icon-font-mit-license.txt"),

@@ -76,9 +76,11 @@ extra = [
      "NOASSERTION", "NOASSERTION", "LicenseRef-UnRAR",
      "靜態連結（C++）；RARLAB 自訂授權，與 GPL 不相容；版本待查 unrar_sys 原始碼。",
      None),
-    ("SPDXRef-Package-SDL2", "SDL2 (bundled by sdl2-sys)", "NOASSERTION",
-     "NOASSERTION", "NOASSERTION", "NOASSERTION",
-     "靜態連結；一般為 zlib license，版本待查 sdl2-sys 0.37.0 原始碼。", None),
+    ("SPDXRef-Package-SDL2", "SDL2 (bundled by sdl2-sys)", "2.32.10",
+     "https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz",
+     "NOASSERTION", "Zlib",
+     "靜態連結；sdl2-sys 0.39.0 內附的 SDL 2.32.10 原始碼（SDL_version.h）。HIDAPI 採其 BSD 授權選項。",
+     "pkg:generic/sdl2@2.32.10"),
 ]
 for pid, name, ver, dl, lc, ld, cm, purl in extra:
     e = {"SPDXID": pid, "name": name, "versionInfo": ver, "downloadLocation": dl,

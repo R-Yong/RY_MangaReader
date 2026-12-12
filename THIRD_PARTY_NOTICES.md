@@ -399,7 +399,9 @@ notice, the list of conditions and the disclaimer to be reproduced in
 the documentation or other materials provided with binary distributions;
 include this text with the release.
 
-## 7. SDL2 2.26.4
+## 7. SDL2 2.32.10
+
+SDL2 2.32.10 is the source bundled by `sdl2-sys` 0.39.0 and is built and statically linked into the executable (zlib license). HIDAPI is offered under a choice of licenses; this project uses it under the BSD-style license.
 
 Native SDL2 license material:
 `LICENSE.txt`
@@ -414,7 +416,7 @@ license declarations.
 The presence of HIDAPI license files does not by itself establish
 which optional backend components were included in the final binary.
 
-Local preparation source: `release/license-staging/licenses/native/SDL2-2.26.4/`. Include the reviewed applicable texts with the release; the presence of files in local staging is not proof that every optional HIDAPI component was linked.
+Local preparation source: `release/license-staging/licenses/native/SDL2-2.32.10/`. Include the reviewed applicable texts with the release; the presence of files in local staging is not proof that every optional HIDAPI component was linked.
 
 ## 8. UnRAR 0.5.8
 
