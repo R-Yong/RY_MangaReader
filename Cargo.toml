@@ -36,7 +36,7 @@ winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 # 把檔案移到資源回收桶（SHFileOperationW）。0.61 版已在相依樹中，不會多下載一份。
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS：把檔案移到垃圾桶（用系統的 NSFileManager，不需要 Finder 的自動化權限）
