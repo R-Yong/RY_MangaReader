@@ -83,6 +83,11 @@ const READER_ZOOM_STEP: u32 = 10;
 const READER_ZOOM_MIN: u32 = 10;
 const READER_ZOOM_MAX: u32 = 800;
 /// 觸控板捲動（以點為單位）累積到這麼多才算滾輪的一格
+/// 整個介面的縮放（egui 的 zoom_factor）：每次 10%，範圍 50%–300%
+const UI_ZOOM_STEP: f32 = 0.1;
+const UI_ZOOM_MIN: f32 = 0.5;
+const UI_ZOOM_MAX: f32 = 3.0;
+
 const WHEEL_POINTS_PER_STEP: f32 = 50.0;
 
 /// 這一幀 Ctrl（macOS 為 Cmd）+ 滾輪要放大（正）或縮小（負）幾格。
@@ -3500,6 +3505,18 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "雙頁由右至左排列  (R)") => "双页从右向左排列  (R)",
         (Language::English, "雙頁由右至左排列  (R)") => "Right-to-left Spread  (R)",
         (Language::Japanese, "雙頁由右至左排列  (R)") => "見開きを右から左に配置  (R)",
+        (Language::SimplifiedChinese, "調整介面大小") => "调整界面大小",
+        (Language::English, "調整介面大小") => "Interface Size",
+        (Language::Japanese, "調整介面大小") => "画面表示のサイズ",
+        (Language::SimplifiedChinese, "縮小") => "缩小",
+        (Language::English, "縮小") => "Smaller",
+        (Language::Japanese, "縮小") => "縮小",
+        (Language::SimplifiedChinese, "放大") => "放大",
+        (Language::English, "放大") => "Larger",
+        (Language::Japanese, "放大") => "拡大",
+        (Language::SimplifiedChinese, "重設") => "重置",
+        (Language::English, "重設") => "Reset",
+        (Language::Japanese, "重設") => "リセット",
         (Language::SimplifiedChinese, "全螢幕  (F11)") => "全屏  (F11)",
         (Language::English, "全螢幕  (F11)") => "Fullscreen  (F11)",
         (Language::Japanese, "全螢幕  (F11)") => "全画面表示  (F11)",
@@ -4381,6 +4398,8 @@ struct State {
     show_filter: Option<bool>,
     /// 濾鏡面板的高度（拖曳分隔線調整）
     filter_panel_height: Option<f32>,
+    /// 整個介面的縮放倍率（Ctrl+Shift+加減號）
+    ui_zoom: Option<f32>,
     /// 圖片縮放濾鏡的設定
     filter: FilterSettings,
 }
@@ -4613,6 +4632,13 @@ impl State {
                     "language" => st.language = Language::from_code(v),
                     "theme" => st.theme = ThemeChoice::from_code(v),
                     "show_filter" => st.show_filter = v.parse().ok(),
+                    "ui_zoom" => {
+                        st.ui_zoom = v
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|n| n.is_finite())
+                            .map(|n| n.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX))
+                    }
                     "filter_panel_height" => {
                         st.filter_panel_height = v.parse::<f32>().ok().filter(|n| n.is_finite())
                     }
@@ -4708,6 +4734,9 @@ impl State {
         }
         if let Some(v) = self.filter_panel_height.filter(|n| n.is_finite()) {
             out.push_str(&format!("filter_panel_height\t{v}\n"));
+        }
+        if let Some(v) = self.ui_zoom.filter(|n| n.is_finite()) {
+            out.push_str(&format!("ui_zoom\t{v}\n"));
         }
         let filter = self.filter.clamped();
         out.push_str(&format!("filter_enabled\t{}\n", filter.enabled));
@@ -4936,6 +4965,8 @@ struct App {
     save_due: Option<Instant>,
     /// 側邊欄是否顯示濾鏡面板
     show_filter: bool,
+    /// 「調整介面大小」拉桿拖曳中的數值（放開才套用）
+    ui_zoom_pending: Option<u32>,
     /// 濾鏡設定最後一次變動的時間。停手一小段時間後才重新解碼，拖曳滑桿時不會每一幀都重解
     filter_changed_at: Option<Instant>,
     /// 閱讀畫面的縮放比例（%）；100 = 目前縮放模式的預設大小
@@ -5025,8 +5056,12 @@ impl App {
     fn new(arg: Option<PathBuf>, ctx: egui::Context) -> App {
         let state = State::load();
         apply_theme_choice(&ctx, state.theme);
-        // Ctrl+0／Ctrl+加減號原本會縮放整個介面；這些按鍵改給閱讀畫面與縮圖的縮放使用
+        // egui 內建的 Ctrl+0／Ctrl+加減號會縮放整個介面；這些按鍵改給閱讀畫面與縮圖使用，
+        // 介面縮放改成 Ctrl+Shift+加減號／0（見 `handle_ui_zoom_keys`）
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        if let Some(zoom) = state.ui_zoom {
+            ctx.set_zoom_factor(zoom);
+        }
         set_name_encoding_hint(state.language);
         let drive_roots_rx = spawn_drive_probe();
         let mut tree_roots = tree_roots_fast();
@@ -5146,6 +5181,7 @@ impl App {
             video_volume,
             save_due: None,
             show_filter,
+            ui_zoom_pending: None,
             filter_changed_at: None,
             reader_zoom: 100,
             zoom_fit: fit,
@@ -6337,6 +6373,91 @@ impl App {
     }
 
     /// 側邊欄的濾鏡面板（介面參考 MangaMeeya 的「調整尺寸濾鏡」）
+    /// 設定整個介面的縮放並保存；`None` 表示回到 100%
+    fn set_ui_zoom(&mut self, ctx: &egui::Context, zoom: Option<f32>) {
+        let zoom = zoom.map_or(1.0, |z| {
+            // 四捨五入到 10%，避免浮點誤差累積成 1.2000001 之類的值
+            ((z * 10.0).round() / 10.0).clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)
+        });
+        ctx.set_zoom_factor(zoom);
+        self.state.ui_zoom = Some(zoom);
+        self.state.save();
+    }
+
+    /// 「佈景主題 → 調整介面大小」子選單：拉桿與重設按鈕。
+    /// 拖曳途中只改數字、放開才套用：介面一縮放，拉桿本身的位置跟著變，
+    /// 邊拖邊套用會讓游標對到的數值一直跳動。
+    fn ui_zoom_menu(&mut self, ui: &mut egui::Ui) {
+        let lang = self.state.language;
+        let ctx = ui.ctx().clone();
+        let current = (ctx.zoom_factor() * 100.0).round() as u32;
+        let mut percent = self.ui_zoom_pending.unwrap_or(current);
+        let response = ui.add(
+            egui::Slider::new(
+                &mut percent,
+                (UI_ZOOM_MIN * 100.0) as u32..=(UI_ZOOM_MAX * 100.0) as u32,
+            )
+            .step_by(10.0)
+            .suffix("%"),
+        );
+        if response.dragged() {
+            self.ui_zoom_pending = Some(percent);
+        } else if response.changed() || response.drag_stopped() || self.ui_zoom_pending.is_some() {
+            self.ui_zoom_pending = None;
+            if percent != current {
+                self.set_ui_zoom(&ctx, Some(percent as f32 / 100.0));
+            }
+        }
+        // 縮小／重設／放大：重設放中間
+        ui.horizontal(|ui| {
+            if ui.button(tr(lang, "縮小")).clicked() {
+                self.ui_zoom_pending = None;
+                self.set_ui_zoom(&ctx, Some(ctx.zoom_factor() - UI_ZOOM_STEP));
+            }
+            if ui.button(tr(lang, "重設")).clicked() {
+                self.ui_zoom_pending = None;
+                self.set_ui_zoom(&ctx, None);
+            }
+            if ui.button(tr(lang, "放大")).clicked() {
+                self.ui_zoom_pending = None;
+                self.set_ui_zoom(&ctx, Some(ctx.zoom_factor() + UI_ZOOM_STEP));
+            }
+        });
+    }
+
+    /// Ctrl+Shift+加號（或等號）放大、Ctrl+Shift+減號縮小。英文鍵盤上 Shift+= 是「+」，
+    /// 所以邏輯鍵與實體鍵都要接受。還原只放在選單，不設快速鍵（作者決定；
+    /// Ctrl+Shift+0 在 Windows 常被輸入法註冊成系統快速鍵，程式收不到）。
+    fn handle_ui_zoom_keys(&mut self, ctx: &egui::Context) {
+        let mut step = 0i32;
+        ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    if !(modifiers.command && modifiers.shift) || modifiers.alt {
+                        continue;
+                    }
+                    let is = |k: egui::Key| *key == k || *physical_key == Some(k);
+                    if is(egui::Key::Plus) || is(egui::Key::Equals) {
+                        step += 1;
+                    } else if is(egui::Key::Minus) {
+                        step -= 1;
+                    }
+                }
+            }
+        });
+        if step != 0 {
+            let zoom = ctx.zoom_factor() + step as f32 * UI_ZOOM_STEP;
+            self.set_ui_zoom(ctx, Some(zoom));
+        }
+    }
+
     fn filter_panel_ui(&mut self, ui: &mut egui::Ui) {
         let lang = self.state.language;
         let locked = self.filter_locked();
@@ -7832,6 +7953,9 @@ impl eframe::App for App {
             }
         }
 
+        // Ctrl+Shift+加減號（macOS 為 Cmd）：縮放整個介面
+        self.handle_ui_zoom_keys(ctx);
+
         // Ctrl+0（macOS 為 Cmd+0）：閱讀畫面回到預設大小；預覽模式的縮圖回到預設大小
         if !dialog_open
             && !typing_in_text
@@ -8444,6 +8568,11 @@ impl eframe::App for App {
                             ThemeChoice::System,
                             tr(lang, "隨系統"),
                         );
+                        ui.separator();
+                        ui.menu_button(tr(lang, "調整介面大小"), |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            self.ui_zoom_menu(ui);
+                        });
                     });
                     ui.menu_button(tr(lang, "說明"), |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -9525,6 +9654,7 @@ mod tests {
             video_volume: Some(0.35),
             show_filter: Some(true),
             filter_panel_height: Some(310.0),
+            ui_zoom: Some(1.3),
             filter: FilterSettings {
                 enabled: true,
                 scale: 75,
@@ -9555,6 +9685,7 @@ mod tests {
         assert_eq!(parsed.video_volume, Some(0.35));
         assert_eq!(parsed.show_filter, Some(true));
         assert_eq!(parsed.filter_panel_height, Some(310.0));
+        assert_eq!(parsed.ui_zoom, Some(1.3));
         assert_eq!(parsed.filter, st.filter);
         assert!(parsed.tree_expanded.contains(r"D:\漫畫"));
         assert_eq!(parsed.pos.get(r"D:\a.zip").map(|p| p.0), Some(4));

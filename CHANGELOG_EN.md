@@ -2,6 +2,26 @@
 
 # Changelog
 
+## [Unreleased]
+
+### New Features
+- **Image resize filter**: open it from **View → Filter**. The panel sits in the sidebar below the file list, and its height can be dragged.
+  - Resize images by percentage (10%–400%) or to a given width and height; original files are never modified.
+  - 8 algorithms: Nearest neighbor, HALFTONE, Box average, Lanczos3, Bicubic, Bilinear, Box average + light sharpen, Box average + strong sharpen.
+  - GIF and animated WebP animations, videos, and PDFs are never filtered; the panel is locked while one is open.
+- **Multi-select thumbnails**:
+  - `Ctrl + click` to add or remove, `Shift + click` to select a range, drag a selection box from empty space, `Ctrl + A` to select all, `Shift + arrow keys / Home / End` to extend the selection.
+  - Cut, copy, and delete apply to all selected items; the delete confirmation shows the item count and the first few file names.
+- **Paste from empty space**: right-click empty space in the thumbnail view (including empty folders) to paste.
+- **`Ctrl + mouse wheel` zoom**:
+  - While reading, zoom the image in or out around the pointer (10% per step, 10%–800%). The status bar shows the percentage, and `Ctrl + 0` resets it to 100%.
+  - While browsing thumbnails, change the thumbnail size; `Ctrl + 0` restores the default size.
+- **Interface size**: **Theme → Interface Size** adjusts the size of the whole interface (50%–300%) with a slider or the Smaller / Reset / Larger buttons, and the setting is saved. Shortcuts: `Ctrl + Shift + +` / `Ctrl + Shift + -`.
+
+### Changes
+- The shortcuts for scaling the whole interface changed from `Ctrl + +` / `Ctrl + -` to `Ctrl + Shift + +` / `Ctrl + Shift + -`.
+- `Ctrl + 0` no longer resets the interface size; it now resets the zoom of the reading view and thumbnails. To reset the interface size, use **Reset** under **Theme → Interface Size**.
+
 ## [2.1.0] - 2026-12-12
 
 ### New Features

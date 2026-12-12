@@ -3,9 +3,9 @@
  "dataLicense": "CC0-1.0",
  "SPDXID": "SPDXRef-DOCUMENT",
  "name": "RY MangaReader 2.1.0 SBOM",
- "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.1.0-0198a422b5e5a6bf",
+ "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.1.0-c6d69f04cab1206e",
  "creationInfo": {
-  "created": "2026-12-12T04:11:34Z",
+  "created": "2026-12-12T11:17:51Z",
   "creators": [
    "Tool: tools_gen_sbom.py (generated from Cargo.lock)"
   ],
@@ -1784,6 +1784,29 @@
     {
      "algorithm": "SHA256",
      "checksumValue": "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-fast-image-resize-6.2.0",
+   "name": "fast_image_resize",
+   "versionInfo": "6.2.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/fast_image_resize/6.2.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/fast_image_resize@6.2.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
     }
    ]
   },
@@ -9874,6 +9897,26 @@
    "relatedSpdxElement": "SPDXRef-Package-num-traits-0.2.19"
   },
   {
+   "spdxElementId": "SPDXRef-Package-fast-image-resize-6.2.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-cfg-if-1.0.5"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-fast-image-resize-6.2.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-document-features-0.2.12"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-fast-image-resize-6.2.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-num-traits-0.2.19"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-fast-image-resize-6.2.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-thiserror-2.0.21"
+  },
+  {
    "spdxElementId": "SPDXRef-Package-fdeflate-0.3.7",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-simd-adler32-0.3.10"
@@ -12062,6 +12105,11 @@
    "spdxElementId": "SPDXRef-Package-ry-mangareader-2.1.0",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-encoding-rs-0.8.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.1.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-fast-image-resize-6.2.0"
   },
   {
    "spdxElementId": "SPDXRef-Package-ry-mangareader-2.1.0",

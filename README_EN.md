@@ -20,7 +20,10 @@ RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (
 - A magnifier can be toggled while reading (middle mouse button or the 🔍 toolbar button).
 - Supports video playback, volume control, seeking, and fast forward / rewind, including AV1 video.
 - File management: while browsing thumbnails, delete, cut, copy, and paste files from the right-click menu or with keyboard shortcuts. Deleted items always go to the Recycle Bin, after a confirmation prompt.
-- Themes: Light, Dark, or System, selectable from the **Theme** menu.
+- Multi-select thumbnails with `Ctrl + click`, `Shift + click`, or by dragging a selection box from empty space; cut, copy, or delete many items at once.
+- Image resize filter: 8 resampling algorithms (including Lanczos3 and HALFTONE), scaling by percentage or to a target width and height.
+- `Ctrl + mouse wheel` zoom: zoom images while reading, or resize thumbnails while browsing; the status bar shows the percentage.
+- Themes: Light, Dark, or System, selectable from the **Theme** menu. The same menu adjusts the size of the whole interface.
 - The interface is available in Traditional Chinese, Simplified Chinese, English, and Japanese.
 
 ### Data Storage Locations
@@ -76,18 +79,34 @@ When no file is open, the right side displays thumbnails for images, videos, PDF
 - Folder thumbnails use the first image found inside the folder.
 - Double-click a thumbnail to open the file or enter the folder.
 - Hover over a thumbnail to see its modification date and file size.
-- Adjust thumbnail size using the control in the upper-right corner.
-- Right-click a thumbnail to open, delete, cut, copy, or paste.
+- Adjust thumbnail size using the control in the upper-right corner, or hold `Ctrl` and scroll the mouse wheel (up to enlarge, down to shrink).
+- Right-click a thumbnail to open, delete, cut, copy, or paste. Right-click empty space to paste.
+- Select multiple items: `Ctrl + click` adds or removes an item, `Shift + click` selects a range, or hold the left button on empty space and drag a selection box. Click empty space to clear the selection.
 
 ### File Management
 
 - A confirmation dialog always appears before deleting: press `Enter` to confirm or `Esc` to cancel. Confirmed items are moved to the Recycle Bin, not permanently deleted.
 - While viewing images from a folder or playing a video, press `Delete` to delete the current file. The next item opens automatically; if it was the last item, the view returns to thumbnail browsing. Individual pages inside archives cannot be deleted.
-- Cut, copy, and paste work only within this application and do not share the Windows Explorer clipboard. One item is remembered at a time.
+- Cut, copy, and paste work only within this application and do not share the Windows Explorer clipboard. Several selected items can be handled at once.
+- When deleting several items, the confirmation dialog shows the item count and the first few file names.
 - When pasting, a file with the same name is never overwritten; the pasted file is renamed to `name (2).ext`.
 - Cutting across drives copies the file first, then moves the source to the Recycle Bin.
 
 When a file is opened, the right side switches to the reading or video playback view.
+
+### Filter
+
+Check **View → Filter** to show the filter panel in the sidebar below the file list. Drag the divider above it to change its height. Unchecking the menu item or hiding the sidebar hides the panel.
+
+- With **Enable filter** checked, images are resized according to the settings before display. Original files are never modified.
+- Resize by: Scale (10%–400%), Width, height (fit within the given size, keeping the aspect ratio), Width, or Height.
+- Resize filter: Nearest neighbor, HALFTONE, Box average, Lanczos3, Bicubic, Bilinear, Box average + light sharpen, Box average + strong sharpen.
+- GIF and animated WebP animations, videos, and PDFs are never filtered; the panel is locked while one of them is open.
+- The filter sets the pixel size of the decoded image. The display is still scaled afterwards by Fit to window / Fit width / Original size.
+
+### Interface Size
+
+**Theme → Interface Size** adjusts the size of the whole interface (menus, text, buttons) with a slider or the Smaller / Reset / Larger buttons, from 50% to 300%. The setting is saved.
 
 ## Controls
 
@@ -102,19 +121,27 @@ When a file is opened, the right side switches to the reading or video playback 
 | `←` `→` `↑` `↓` (thumbnail browsing) | Move the selection; the view scrolls automatically |
 | `Enter` (thumbnail browsing) | Open the selected file |
 | `Home` / `End` (thumbnail browsing) | Select the first / last item |
+| `Ctrl + click` (thumbnail browsing) | Add or remove the item from the selection |
+| `Shift + click` (thumbnail browsing) | Select the range from the last clicked item |
+| Drag from empty space (thumbnail browsing) | Select items with a selection box |
+| `Shift + ←` `→` `↑` `↓` / `Shift + Home` / `Shift + End` (thumbnail browsing) | Extend or shrink the selection |
+| `Ctrl + A` (thumbnail browsing) | Select all |
 | `Backspace` | While viewing an image, archive, or folder: close it and return to thumbnails. While browsing thumbnails: go to the parent folder and select the folder just left |
 | `Esc` | In fullscreen: exit fullscreen. While reading or playing: close and return to thumbnails |
-| `Delete` | While browsing thumbnails: delete the selected item. While viewing folder images or playing a video: delete the current file (a confirmation prompt appears first; items go to the Recycle Bin) |
+| `Delete` | While browsing thumbnails: delete all selected items. While viewing folder images or playing a video: delete the current file (a confirmation prompt appears first; items go to the Recycle Bin) |
 | `Enter` / `Esc` (delete confirmation) | Confirm / cancel the deletion |
-| `Ctrl + X` (thumbnail browsing) | Cut the selected item |
-| `Ctrl + C` (thumbnail browsing) | Copy the selected item |
+| `Ctrl + X` (thumbnail browsing) | Cut all selected items |
+| `Ctrl + C` (thumbnail browsing) | Copy all selected items |
 | `Ctrl + V` (thumbnail browsing) | Paste into the current folder (renamed automatically if the name exists; never overwrites) |
 | Middle mouse button (while reading) | Toggle the magnifier |
 | `F5` | Refresh the current folder |
 | `S` | Toggle double-page view (single-page view is the default) |
 | `R` | Change double-page arrangement (right-to-left / left-to-right); affects only the left-right placement of the two pages |
 | `C` | Toggle separate cover display; in double-page mode, the cover is displayed alone with a blank page beside it |
-| `1` / `2` / `3` | Fit to window / fit to width / original size |
+| `1` / `2` / `3` | Fit to window / fit to width / original size (switching resets the zoom to 100%) |
+| `Ctrl + mouse wheel` | While reading: zoom the image in / out around the pointer (10% per step). While browsing: change the thumbnail size |
+| `Ctrl + 0` | While reading: reset the zoom to 100%. While browsing: reset the thumbnail size |
+| `Ctrl + Shift + +` / `Ctrl + Shift + -` | Enlarge / shrink the whole interface |
 | `F11` | Toggle fullscreen |
 | `Ctrl + O` | Open file |
 | `P` | After opening an image, archive, or folder: start / pause / resume forward slideshow. If reverse playback is active, pressing `P` switches to forward playback |
@@ -178,6 +205,7 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - Animated GIF and animated WebP playback are supported.
 - Slideshow playback waits for the current page's animation to finish before moving to the next page.
 - Animated thumbnails display only the first frame.
+- GIF and animated WebP animations are not filtered.
 
 ### PDF
 
@@ -185,7 +213,7 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - Password-protected PDFs are not currently supported.
 - Some advanced transparency effects or non-embedded fonts may not render correctly.
 - Maximum PDF file size: 512 MiB.
-- PDFs larger than 256 MiB do not get a thumbnail, but can still be opened and read.
+- PDFs are not filtered.
 - Maximum number of pages: 20,000.
 - Pages are rendered in the background, with a maximum width or height of 4096 pixels.
 
