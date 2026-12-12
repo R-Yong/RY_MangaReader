@@ -99,13 +99,21 @@ foreach ($evidenceName in @("ffmpeg-license-evidence.txt", "ffmpeg-config-eviden
 $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage "RY_MangaReader.exe")).Hash.ToLower()
 [System.IO.File]::WriteAllText((Join-Path $stage "SHA256.txt"), "$exeHash  RY_MangaReader.exe`r`n", $utf8NoBom)
 
+# Windows PowerShell 5.1 的 CreateFromDirectory 會用反斜線當 ZIP 內的路徑分隔，違反 ZIP 規格，
+# 其他解壓工具會解出名為「licenses\native\...」的單一檔案。所以逐一加入檔案並改用正斜線。
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory(
-    $stage,
-    $zip,
-    [System.IO.Compression.CompressionLevel]::Optimal,
-    $false
-)
+$archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    $stageFull = (Resolve-Path -LiteralPath $stage).Path.TrimEnd('\')
+    foreach ($file in [System.IO.Directory]::EnumerateFiles($stageFull, "*", [System.IO.SearchOption]::AllDirectories)) {
+        $entryName = $file.Substring($stageFull.Length + 1).Replace('\', '/')
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+}
+finally {
+    $archive.Dispose()
+}
 $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLower()
 $checksumLine = "$zipHash  $name.zip`r`n"
 if (Test-Path -LiteralPath $checksumFile) {

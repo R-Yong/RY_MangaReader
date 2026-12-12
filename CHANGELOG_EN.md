@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [2.1.0] - Unreleased
+## [2.1.0] - 2026-12-12
 
 ### New Features
 - **Themes**: Light, Dark, or System, selectable from the **Theme** menu. The choice is saved.

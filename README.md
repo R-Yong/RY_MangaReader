@@ -48,7 +48,7 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 
 RY_MangaReader-v2.1.0-windows-x64.zip
 
-SHA-256：（打包發布後填入）
+SHA-256: 8ec0b433ae437d42ce37894b6bfcc21bae9f8072035f5771a8c1f5af9b036fe7
 
 ## 畫面介紹
 

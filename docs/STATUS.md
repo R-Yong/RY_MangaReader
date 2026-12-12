@@ -145,12 +145,12 @@
 需要同步的位置：
 1. ~~`Cargo.toml` 的 `version`~~ 已改為 2.1.0，`Cargo.lock` 同步
 2. ~~`CHANGELOG.md`~~ 已補 2.0.1 區段（依 GitHub Release 說明），新增 2.1.0 區段（日期待發布時填入），舊的 `[2.0.2]` 標題更正為 `[2.0.0]`
-3. `README.md`、`README_EN.md` 的下載檔名已改為 `RY_MangaReader-v2.1.0-windows-x64.zip`（與 `tools/make-release-windows.ps1` 產生的檔名一致）；**SHA-256 待重新打包後填入**
+3. ~~`README.md`、`README_EN.md` 的下載檔名與 SHA-256~~ 已填入 `RY_MangaReader-v2.1.0-windows-x64.zip` 與打包後的 SHA-256（2026-12-12）
 4. ~~`README.md` 第 173 行附近寫「不含 libvpx、dav1d 等第三方函式庫」~~ 已改（中英文 README 同步更新：dav1d／AV1、新功能、PDF 上限 512 MiB、壓縮檔縮圖行為）
 5. ~~dav1d（BSD-2-Clause）的授權說明~~ 已改：`THIRD_PARTY_NOTICES.md`（新增第 6 節，相依清單依目前 `Cargo.lock` 重新產生）、`docs/FFmpeg_LICENSING.md`、`docs/LICENSE_STATUS.md`、`docs/DISTRIBUTION_COMPLIANCE.md`、`tools/gen_sbom.py` 與 `docs/SBOM.spdx.json`、`tools/make-ffmpeg-source-bundle.ps1`（原始碼包附上 dav1d 授權與 vcpkg 版本資訊；BSD-2-Clause 不要求提供原始碼）。`docs/AUDIT_REPORT.md` 已由作者刪除
 6. ~~`SECURITY.md`~~ 已改
 7. ~~`BUILDING.md`~~ 已改
-8. **尚待作者處理**：人工核對授權後建立 `release/license-staging/RELEASE-LICENSES-APPROVED.txt`、執行 `package-windows.ps1` 打包、以 dav1d 版建置重新產生 FFmpeg 原始碼包，並附到 GitHub Release（T-09）
+8. ~~授權核對與打包~~ 2026-12-12 依作者指示由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.1.0.txt`）：授權清單依目前 `Cargo.lock` 補齊並移除舊套件，SDL2 版本更正為 2.32.10；已建立核准檔、打包，並以 dav1d 版建置重新產生 FFmpeg 原始碼包（本機 `release/v2.1.0/`）。**尚待**：合併 PR 後建立 GitHub Release 並附上檔案；2.0.0、2.0.1 的 Release 補附舊原始碼包（T-09）
 
 ---
 
