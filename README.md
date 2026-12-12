@@ -227,7 +227,7 @@ MPL-2.0 僅適用於本專案程式碼。第三方元件仍依各自授權條款
 
 FFmpeg 採 LGPL 2.1-or-later 授權，以靜態連結方式包含於執行檔中。
 
-本專案另有對應的 FFmpeg 7.1.5 原始碼 ZIP，供使用者取得及檢視。原始碼包與正式執行檔的逐項對應、靜態重新連結能力及 LGPL 散布合規，應以實際發布的原始碼、建置材料與授權文件為準；提供原始碼包本身不代表上述事項已全部驗證完成。
+對應的 FFmpeg 7.1.5 原始碼 ZIP（`ffmpeg-7.1.5-source-for-RY_MangaReader.zip`）附在每個版本的 [GitHub Release](https://github.com/R-Yong/RY_MangaReader/releases) 頁面，供使用者取得及檢視。原始碼包與正式執行檔的逐項對應、靜態重新連結能力及 LGPL 散布合規，應以實際發布的原始碼、建置材料與授權文件為準；提供原始碼包本身不代表上述事項已全部驗證完成。
 
 FFmpeg 並非由本專案開發；FFmpeg 是 Fabrice Bellard 的商標。
 

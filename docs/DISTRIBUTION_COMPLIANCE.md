@@ -13,24 +13,24 @@
 
 本機 Windows build evidence 對應 FFmpeg 7.1.5、`n7.1.5`、vcpkg triplet `x64-windows-static-md`。`avutil.lib` 授權字串、Release `config.h`、`ffbuild/config.mak` 及 build logs 是判定建置實況的依據。證據顯示 LGPL 2.1-or-later，且 GPL、version3、nonfree 未啟用；v2.1.0 起 configure 另含 `--enable-libdav1d`（dav1d 1.5.1，BSD-2-Clause，見下方）；Release 必須附上實際 evidence 文件，不能只附本段敘述。
 
-`release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip` 已被 git 追蹤並推上 GitHub 倉庫，內容包含上游 source、overlay／patch 證據、授權、Release 組態及建置材料，但只對應 2.0.x（未含 dav1d），也尚未附在任何 GitHub Release。v2.1.0 必須以新的建置設定重新產生 bundle。
+FFmpeg source bundle（上游 source、overlay／patch 證據、授權、Release 組態及建置材料）已附在 GitHub Release：2.0.0、2.0.1 為未含 dav1d 的版本，2.1.0 為以 dav1d 設定重新產生的版本。bundle 不再由 git 追蹤。
 
 LGPL 2.1 §6 涉及對應 library source、修改內容及使使用者能修改 library 並除錯這些修改的重新連結安排。靜態連結的具體材料要求需按應用程式實際連結方式確認；本專案尚未在乾淨環境完成重新建置與重新連結驗證，因此不能宣稱單靠 source ZIP、Rust 原始碼、`.rlib` 或建置說明已足夠。法律解讀及最終材料應由作者確認。
 
 ## 發布前檢查
 
-- [ ] Windows x64 ZIP 僅包含 Windows 發布物、`LICENSE`、`THIRD_PARTY_NOTICES.md`、FFmpeg evidence 及核准的授權文件。
-- [ ] 完成人工核對 Windows x64 實際散布元件、授權適用性及目前缺少原始授權檔的套件；核對後才建立 `release/license-staging/RELEASE-LICENSES-APPROVED.txt`。目前沒有此核准檔，Windows ZIP 腳本會停止。
+- [x] Windows x64 ZIP 僅包含 Windows 發布物、`LICENSE`、`THIRD_PARTY_NOTICES.md`、FFmpeg evidence 及核准的授權文件。
+- [x] 完成人工核對 Windows x64 實際散布元件、授權適用性及目前缺少原始授權檔的套件；核對後才建立 `release/license-staging/RELEASE-LICENSES-APPROVED.txt`。（v2.1.0：2026-12-12 依作者指示由 Claude Code 核對並建立）
 - [ ] 審核本機 source bundle 的 SHA256、版本、triplet、patch 清單及授權全文，並確認其與實際發布的靜態函式庫相符。
-- [ ] 將已核准的 source bundle 上傳到同一 GitHub Release，並在發布說明填入實際資產位置；上傳前不得宣稱已公開提供。
+- [x] 將已核准的 source bundle 上傳到同一 GitHub Release，並在發布說明填入實際資產位置；上傳前不得宣稱已公開提供。
 - [ ] source bundle 中 vcpkg revision、工具版本或其他無法恢復的資訊明確標為缺失，不得猜填。
 - [ ] 在乾淨 Windows 環境按 bundle 重建 FFmpeg，確認設定及產物與實際發布版本一致；完成應用程式重新連結與執行驗證。
-- [ ] Release ZIP 及 source ZIP 的 checksum 清單與下載頁內容互相一致。
+- [x] Release ZIP 及 source ZIP 的 checksum 清單與下載頁內容互相一致（v2.1.0 `SHA256SUMS.txt`；下載後重算確認）。
 - [ ] About/下載頁標示 FFmpeg 7.1.5、LGPL 2.1-or-later、source 取得位置及 IJG 聲明；source 尚未上傳前不可填成已提供的 URL。
-- [ ] 不發布或宣稱支援 macOS。
-- [ ] Release ZIP 附上 dav1d 的授權全文（BSD-2-Clause；本機已放在 `release/license-staging/licenses/native/dav1d-1.5.1/COPYING`）。
-- [ ] 以 dav1d 版的建置設定重新產生 FFmpeg source bundle（含 dav1d 版本與 vcpkg port 資訊）；BSD-2-Clause 不要求提供 dav1d 原始碼，附上可方便重建。
-- [ ] 2.0.0、2.0.1 的 GitHub Release 補上當時的 FFmpeg source ZIP。
+- [x] 不發布或宣稱支援 macOS。
+- [x] Release ZIP 附上 dav1d 的授權全文（BSD-2-Clause；本機已放在 `release/license-staging/licenses/native/dav1d-1.5.1/COPYING`）。
+- [x] 以 dav1d 版的建置設定重新產生 FFmpeg source bundle（含 dav1d 版本與 vcpkg port 資訊）；BSD-2-Clause 不要求提供 dav1d 原始碼，附上可方便重建。
+- [x] 2.0.0、2.0.1 的 GitHub Release 補上當時的 FFmpeg source ZIP（2026-12-12，SHA-256 `9d0bf40a…5cd7e44`）。
 
 ## IJG 聲明
 

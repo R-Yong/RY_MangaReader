@@ -72,7 +72,7 @@
 | T-06 | ~~單元測試太少~~ | **已處理（2026-12-12）**：`src/main.rs` 新增 19 個測試（自然排序、Big5／GBK／Shift-JIS 判斷、檔案排序、`State` 讀寫與亂資料、進度淘汰、縮圖快取讀寫／損毀／LRU 淘汰、長圖切塊、GIF 延遲、損毀圖片），`cargo test` 全數通過 |
 | T-07 | ~~CI 缺少 `clippy`、`test`~~ | **部分處理（2026-12-12，待驗證）**：`ci.yml` 新增 `clippy` 工作（ubuntu，系統 FFmpeg 標頭，`--all-targets`）。`test` 沒有加：靜態 FFmpeg 只在本機 vcpkg 環境能連結，測試請在本機跑。推上 GitHub 後確認 clippy 工作能通過 |
 | T-08 | ~~沒有 fuzzing~~ | **部分處理（2026-12-12）**：加入固定種子的隨機破壞測試（PNG／JPEG／BMP／WebP／GIF 共 400 輪、ZIP 300 輪），確認不會 panic。真正的 `cargo-fuzz` 需要先把解碼邏輯拆成函式庫（T-05），尚未做；`SECURITY.md` 已同步說明 |
-| T-09 | ffmpeg 原始碼壓縮檔被追蹤進 git | `release/` 下約 38 MB，倉庫會持續變大，建議改放 GitHub Release 附件。**2026-12-12 查核**：2.0.0、2.0.1 的 Release 都沒有附原始碼，目前公開取得 FFmpeg 原始碼的唯一管道就是倉庫裡這個檔案，所以在 Release 附件補上之前不可移除，也不可改寫 git 歷史。另外 `docs/FFmpeg_LICENSING.md`、`docs/LICENSE_STATUS.md`、`THIRD_PARTY_NOTICES.md` 寫它「在被忽略的本機目錄、未上傳」，與實際（已追蹤並推上 GitHub）不符 |
+| T-09 | ~~ffmpeg 原始碼壓縮檔被追蹤進 git~~ | **已處理（2026-12-12）**：2.0.0、2.0.1 的 Release 補附當時的原始碼包，2.1.0 附含 dav1d 的新版；原始碼包移出 git 追蹤，`.gitignore` 不再例外放行。相關文件同步更新。git 歷史未改寫，舊提交仍含約 38 MB；要縮小倉庫需改寫歷史，由作者另行決定 |
 | T-10 | ~~Dependabot 沒有排除 eframe / egui~~ | **已處理（2026-12-12，待驗證）**：`.github/dependabot.yml` 對 `eframe` 與 `egui*` 加入 ignore（major 與 minor，保留 patch）。推上 GitHub 後確認 Dependabot 不再開 0.38 的 PR；已開著的舊 PR 要手動關閉 |
 | T-11 | ~~專案根目錄殘留檔案~~ | **已處理（2026-12-12）**：`src/main.rs.bak` 與 `feature.diff` 已移到資源回收桶 |
 | T-12 | README 與實際點擊操作不符 | README 寫「點畫面左／右側翻頁」，實際是左鍵一律下一頁、右鍵一律上一頁。**由作者手動處理，Claude Code 不要動**。2026-12-12 作者確認程式行為正確，依作者指示改為「滑鼠左鍵／右鍵（閱讀時）｜下一頁／上一頁」（中英文），**已處理** |
@@ -150,7 +150,7 @@
 5. ~~dav1d（BSD-2-Clause）的授權說明~~ 已改：`THIRD_PARTY_NOTICES.md`（新增第 6 節，相依清單依目前 `Cargo.lock` 重新產生）、`docs/FFmpeg_LICENSING.md`、`docs/LICENSE_STATUS.md`、`docs/DISTRIBUTION_COMPLIANCE.md`、`tools/gen_sbom.py` 與 `docs/SBOM.spdx.json`、`tools/make-ffmpeg-source-bundle.ps1`（原始碼包附上 dav1d 授權與 vcpkg 版本資訊；BSD-2-Clause 不要求提供原始碼）。`docs/AUDIT_REPORT.md` 已由作者刪除
 6. ~~`SECURITY.md`~~ 已改
 7. ~~`BUILDING.md`~~ 已改
-8. ~~授權核對與打包~~ 2026-12-12 依作者指示由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.1.0.txt`）：授權清單依目前 `Cargo.lock` 補齊並移除舊套件，SDL2 版本更正為 2.32.10；已建立核准檔、打包，並以 dav1d 版建置重新產生 FFmpeg 原始碼包（本機 `release/v2.1.0/`）。**尚待**：合併 PR 後建立 GitHub Release 並附上檔案；2.0.0、2.0.1 的 Release 補附舊原始碼包（T-09）
+8. ~~授權核對與打包~~ 2026-12-12 依作者指示由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.1.0.txt`）：授權清單依目前 `Cargo.lock` 補齊並移除舊套件，SDL2 版本更正為 2.32.10；已建立核准檔、打包，並以 dav1d 版建置重新產生 FFmpeg 原始碼包（本機 `release/v2.1.0/`）。GitHub Release 2.1.0 已建立並附上檔案；2.0.0、2.0.1 已補附舊原始碼包（T-09）
 
 ---
 

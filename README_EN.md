@@ -224,7 +224,7 @@ The Windows x64 version of this software uses FFmpeg 7.1.5 libraries, including:
 
 FFmpeg is licensed under LGPL 2.1-or-later and is statically linked into the executable.
 
-A corresponding FFmpeg 7.1.5 source ZIP is provided separately for users to obtain and inspect. Verification that the source package corresponds to the released executable, the ability to relink the application, and compliance with LGPL distribution requirements should be assessed against the actual released source, build materials, and license documents. Providing the source package alone does not mean that all of these matters have been fully verified.
+The corresponding FFmpeg 7.1.5 source ZIP (`ffmpeg-7.1.5-source-for-RY_MangaReader.zip`) is attached to each version's [GitHub Release](https://github.com/R-Yong/RY_MangaReader/releases) page for users to obtain and inspect. Verification that the source package corresponds to the released executable, the ability to relink the application, and compliance with LGPL distribution requirements should be assessed against the actual released source, build materials, and license documents. Providing the source package alone does not mean that all of these matters have been fully verified.
 
 FFmpeg is not developed by this project. FFmpeg is a trademark of Fabrice Bellard.
 

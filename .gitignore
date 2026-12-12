@@ -23,7 +23,6 @@
 # Build and release output
 /dist/
 /release/*
-!/release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip
 
 /.ffmpeg-build/
 

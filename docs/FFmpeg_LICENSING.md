@@ -13,11 +13,11 @@
 - overlay portfile 列出 13 個實際套用的 patch。完整 overlay 另有一個未列入 `PATCHES` 的檔案；source bundle 必須區分實際套用與未套用項目。
 - 本次比對的 `libavcodec/jfdctfst.c`、`jfdctint_template.c`、`jrevdct.c` 與本機快取的 FFmpeg n7.1.5 source archive 內容一致。archive 的 SHA512 與 overlay portfile 預期值一致。這只確認這三個檔案；不代表整份修補後 source tree 未修改。
 
-`release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip` 已被 git 追蹤並推上 GitHub 倉庫（不是只在本機）；2.0.0、2.0.1 的 GitHub Release 都沒有附上原始碼，目前公開取得 FFmpeg 原始碼的管道就是倉庫裡的這個檔案，在 Release 附件補上之前不可移除。這個 ZIP 是為 2.0.x（未含 dav1d）準備的；2.1.0 起建置設定加入 `--enable-libdav1d`，必須以新的設定重新產生對應的原始碼包。這些事實不表示已完成逐項發布審核或乾淨環境重建。
+FFmpeg 原始碼包 `ffmpeg-7.1.5-source-for-RY_MangaReader.zip` 自 2026-12-12 起附在每個 GitHub Release：2.0.0、2.0.1 附的是當時建置用的版本（`--disable-libdav1d`），2.1.0 附的是以 `--enable-libdav1d` 設定重新產生的版本，各版本以 SHA-256 區分。原始碼包已不再由 git 追蹤（舊提交中仍保留）。這些事實不表示已完成乾淨環境重建或重新連結驗證。
 
 ## 靜態連結與對應 source
 
-Windows 發布採靜態連結。Source bundle 中的材料應在發布前逐項核對，確認對應版本、triplet、patch 狀態、授權文件、`config.h`、`ffbuild/config.mak`、configure 設定、建置記錄及 ABI 資訊。source ZIP 目前僅確認本機存在；是否適用於實際發布二進位及是否已正式提供，仍待核實。Source bundle 能提供重建材料，不等於已成功重建函式庫或重新連結應用程式；此能力仍待乾淨環境驗證。
+Windows 發布採靜態連結。Source bundle 中的材料應在發布前逐項核對，確認對應版本、triplet、patch 狀態、授權文件、`config.h`、`ffbuild/config.mak`、configure 設定、建置記錄及 ABI 資訊。source ZIP 已附在對應的 GitHub Release；版本、triplet 與 configure 設定已與發布建置比對一致，patch 清單尚未逐項人工審核。Source bundle 能提供重建材料，不等於已成功重建函式庫或重新連結應用程式；此能力仍待乾淨環境驗證。
 
 LGPL 2.1 §6 對 library 的 source、修改及允許使用者修改 library 並除錯該修改的重新連結安排提出要求。具體所需的 relinkable object/material 須依實際連結方式確認；目前未宣稱僅有 Rust 原始碼、FFmpeg source ZIP 或 `.rlib` 已充分滿足要求。參見 [FFmpeg LGPL 2.1](https://github.com/FFmpeg/FFmpeg/blob/n7.1.5/COPYING.LGPLv2.1) 及 [FFmpeg License and Legal Considerations](https://ffmpeg.org/legal.html)。
 
