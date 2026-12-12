@@ -37,9 +37,7 @@ as declared by their package manifests.
 
 - ab_glyph 0.2.32
 - ab_glyph_rasterizer 0.1.10
-- accesskit_winit 0.22.4
 - clang-sys 1.9.1
-- codespan-reporting 0.11.1
 - gl_generator 0.14.0
 - glutin 0.32.3
 - glutin_egl_sys 0.7.1
@@ -48,7 +46,6 @@ as declared by their package manifests.
 - lzma-rust2 0.26.0
 - owned_ttf_parser 0.25.1
 - sevenz-rust2 0.27.0
-- spirv 0.3.0+sdk-1.3.268.0
 - winit 0.30.13
 - zopfli 0.8.4
 
@@ -75,19 +72,18 @@ as declared by their package manifests.
 - hayro-postscript 0.2.0
 - hayro-syntax 0.9.0
 - idna_adapter 1.2.2
-- immutable-chunkmap 2.1.5
 - indexmap 2.14.2
 - kurbo 0.13.1
 - linebender_resource_handle 0.1.1
 - multiversion_no_op 1.0.0
 - nohash-hasher 0.2.0
 - peniko 0.6.1
-- pin-project-lite 0.2.18
+- pin-project-lite 0.2.19
 - portable-atomic 1.15.0
 - portable-atomic-util 0.2.8
-- rustc-hash 2.1.3
-- utf_types 1.0.0
+- rustc-hash 2.1.4
 - utf8_iter 1.1.0
+- utf_types 1.0.0
 - vello_common 0.3.0
 - vello_cpu 0.3.0
 - zeroize 1.9.2
@@ -116,7 +112,7 @@ as declared by their package manifests.
 ### BSD-3-Clause OR Apache-2.0
 
 - moxcms 0.8.1
-- pic-scale 0.7.14
+- pic-scale 0.7.15
 - pxfm 0.1.30
 
 ### BSD-3-Clause/MIT
@@ -125,12 +121,8 @@ as declared by their package manifests.
 
 ### BSL-1.0
 
-- clipboard-win 5.4.3
+- clipboard-win 5.5.0
 - error-code 3.4.0
-
-### CC0-1.0
-
-- hexf-parse 0.2.1
 
 ### CC0-1.0 OR MIT-0 OR Apache-2.0
 
@@ -142,26 +134,20 @@ as declared by their package manifests.
 
 ### MIT
 
-- cfg_aliases 0.1.1
 - cfg_aliases 0.2.2
 - color_quant 1.1.0
-- com 0.6.0
-- com_macros 0.6.0
-- com_macros_support 0.6.0
 - glutin-winit 0.5.0
-- hassle-rs 0.11.0
 - memoffset 0.9.1
 - nom 7.1.3
 - phf 0.13.1
 - phf_generator 0.13.1
 - phf_macros 0.13.1
 - phf_shared 0.13.1
-- rfd 0.15.4
-- sdl2 0.37.0
+- rfd 0.18.0
+- sdl2 0.39.0
 - simd-adler32 0.3.10
 - synstructure 0.14.0
 - tracing 0.1.44
-- tracing-attributes 0.1.31
 - tracing-core 0.1.36
 - version-compare 0.1.1
 - winnow 1.0.5
@@ -171,21 +157,17 @@ as declared by their package manifests.
 
 ### MIT AND Zlib
 
-- sdl2-sys 0.37.0
+- sdl2-sys 0.39.0
 
 ### MIT OR Apache-2.0
 
-- accesskit 0.16.3
-- accesskit_consumer 0.24.3
-- accesskit_windows 0.23.2
-- ahash 0.8.15
+- ahash 0.8.16
 - anyhow 1.0.105
 - arboard 3.7.0
 - arrayvec 0.7.9
-- ash 0.38.0+1.3.281
 - bitflags 2.13.2
 - bumpalo 3.20.4
-- cc 1.12.0
+- cc 1.13.0
 - cfg-if 1.0.5
 - chrono 0.4.45
 - cmake 0.1.58
@@ -196,64 +178,51 @@ as declared by their package manifests.
 - ecolor 0.29.1
 - eframe 0.29.1
 - egui 0.29.1
-- egui_glow 0.29.1
-- egui-wgpu 0.29.1
 - egui-winit 0.29.1
+- egui_glow 0.29.1
 - either 1.19.0
 - emath 0.29.1
 - epaint 0.29.1
 - euclid 0.22.14
 - fdeflate 0.3.7
-- find-msvc-tools 0.1.16
+- find-msvc-tools 0.1.17
 - flate2 1.1.11
 - font-types 0.12.7
 - form_urlencoded 1.2.3
-- getrandom 0.4.3
+- getrandom 0.4.4
 - gif 0.14.2
 - glob 0.3.4
-- gpu-alloc 0.6.2
-- gpu-allocator 0.26.0
-- gpu-alloc-types 0.3.1
-- gpu-descriptor 0.3.2
-- gpu-descriptor-types 0.2.0
-- hashbrown 0.15.5
 - hashbrown 0.17.2
 - idna 1.1.0
 - image 0.25.10
-- image-webp 0.2.4
+- image-webp 0.2.5
 - itertools 0.12.1
-- itertools 0.13.0
 - jobserver 0.1.35
 - lazy_static 1.5.1
 - libc 0.2.191
 - litrs 1.1.0
 - lock_api 0.4.14
 - log 0.4.35
-- naga 22.1.0
 - num-traits 0.2.19
 - once_cell 1.21.4
 - parking_lot 0.12.5
 - parking_lot_core 0.9.12
-- paste 1.0.15
 - percent-encoding 2.3.2
 - pkg-config 0.3.34
 - png 0.18.1
 - polycool 0.4.0
-- presser 0.3.1
 - proc-macro2 1.0.107
-- profiling 1.0.18
 - quote 1.0.47
 - read-fonts 0.41.0
 - read-fonts 0.46.0
 - regex 1.13.2
 - regex-automata 0.4.19
 - regex-syntax 0.8.12
-- renderdoc-sys 1.1.0
+- ringbuf 0.5.3
 - rustversion 1.0.23
 - scopeguard 1.2.0
-- serde 1.0.229
-- serde_core 1.0.229
-- serde_derive 1.0.229
+- serde 1.0.230
+- serde_core 1.0.230
 - serde_spanned 1.1.3
 - shlex 1.3.0
 - shlex 2.0.1
@@ -265,13 +234,10 @@ as declared by their package manifests.
 - smol_str 0.2.2
 - stable_deref_trait 1.2.1
 - static_assertions 1.1.0
-- syn 1.0.109
 - syn 2.0.119
 - syn 3.0.10
 - tempfile 3.27.0
-- thiserror 1.0.69
 - thiserror 2.0.21
-- thiserror-impl 1.0.69
 - thiserror-impl 2.0.21
 - toml 1.2.3+spec-1.1.0
 - toml_datetime 1.1.3+spec-1.1.0
@@ -280,41 +246,25 @@ as declared by their package manifests.
 - ttf-parser 0.25.1
 - typed-path 0.13.0
 - unicode-segmentation 1.13.3
-- unicode-width 0.1.14
-- unicode-xid 0.2.6
 - unrar 0.5.8
 - unrar_sys 0.5.8
 - url 2.5.9
-- webbrowser 1.2.8
 - web-time 1.1.0
+- webbrowser 1.2.8
 - weezl 0.1.12
-- wgpu 22.1.0
-- wgpu-core 22.1.0
-- wgpu-hal 22.0.0
-- wgpu-types 22.0.0
 - widestring 1.2.1
-- windows 0.52.0
-- windows 0.58.0
-- windows_x86_64_msvc 0.52.6
-- windows-core 0.52.0
-- windows-core 0.58.0
-- windows-implement 0.58.0
-- windows-interface 0.58.0
 - windows-link 0.2.1
-- windows-result 0.2.0
-- windows-strings 0.1.0
 - windows-sys 0.52.0
-- windows-sys 0.59.0
 - windows-sys 0.61.2
 - windows-targets 0.52.6
+- windows_x86_64_msvc 0.52.6
 
 ### MIT OR Apache-2.0 OR Zlib
 
 - cursor-icon 1.2.0
-- glow 0.13.1
 - glow 0.14.2
 - raw-window-handle 0.6.2
-- zune-core 0.5.3
+- zune-core 0.5.4
 - zune-jpeg 0.5.15
 
 ### MIT OR Zlib OR Apache-2.0
@@ -324,17 +274,11 @@ as declared by their package manifests.
 
 ### MIT/Apache-2.0
 
-- bitflags 1.3.2
-- bit-set 0.6.0
-- bit-vec 0.7.0
 - core_detect 1.0.0
 - guillotiere 0.7.0
-- khronos-egl 6.0.0
 - lazycell 1.3.0
 - minimal-lexical 0.2.1
 - quick-error 2.0.1
-- ringbuf 0.4.8
-- type-map 0.5.1
 - vcpkg 0.2.15
 - version_check 0.9.5
 - winapi 0.3.9
@@ -368,9 +312,7 @@ as declared by their package manifests.
 
 - aho-corasick 1.1.5
 - byteorder-lite 0.1.0
-- memchr 2.8.3
-- termcolor 1.4.1
-- winapi-util 0.1.11
+- memchr 2.8.4
 
 ### WTFPL
 
@@ -378,7 +320,6 @@ as declared by their package manifests.
 
 ### Zlib
 
-- foldhash 0.1.5
 - foldhash 0.2.0
 - zlib-rs 0.6.9
 
@@ -391,9 +332,16 @@ as declared by their package manifests.
 
 - **egui-video 0.9.0**  MIT
   - License: `vendor/egui-video/LICENSE`
+  - Locally modified. Changes for this project include: panic containment around decoder
+    calls (`[video-safety]`), a bounded loop instead of recursion while waiting for decoded
+    frames, queued (not dropped) seek requests, an approximate keyframe-only seek, frame-threaded
+    decoding, reuse of the swscale context between frames, and an explicit check that an AV1
+    software decoder is available before playback.
 
 - **ffmpeg-the-third 2.0.1+ffmpeg-7.0**  WTFPL
   - License: `vendor/ffmpeg-the-third/LICENSE`
+  - Locally modified; see the history of `vendor/ffmpeg-the-third/` for the changes.
+  - 2.1.0: in `software/resampling/context.rs`, the pre-FFmpeg-7 path of `Context::run` wraps the `Audio::alloc` call in `unsafe` again (compile fix for FFmpeg 6 headers; no behavior change for the FFmpeg 7.1.5 release build). For the same reason, `util/channel_layout/mask.rs` adds a diagnostic `ChannelLayoutMask::description()` for pre-FFmpeg-7 builds, used by egui-video's audio diagnostics.
 
 The Registry package `ffmpeg-sys-the-third` is already listed above.
 
@@ -415,13 +363,16 @@ Native FFmpeg libraries:
 LGPL-2.1-or-later.
 
 The recorded build configuration identifies static FFmpeg libraries
-and records GPL, version 3 and nonfree options as disabled.
+and records GPL, version 3 and nonfree options as disabled. The
+configuration enables `--enable-libdav1d` for AV1 decoding (see
+section 6); the `libavutil` license string reads
+`LGPL version 2.1 or later`.
 
 License materials:
 - `COPYING.LGPLv2.1`
 - `LICENSE.md`
 
-The matching source bundle is present locally under `release/ffmpeg-7.1.5-source-for-RY_MangaReader/` and as a ZIP in the same ignored preparation directory. This does not confirm that it has been reviewed, matches a published executable, or has been uploaded to GitHub. Do not treat the local path as a public download location.
+A source bundle, `release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip`, is tracked in this repository. It was prepared for the 2.0.x builds, which did not include dav1d; a bundle matching the dav1d-enabled build configuration must be produced for releases from 2.1.0 onward. Its presence does not confirm that it has been reviewed or that it matches a specific published executable.
 
 The Rust bindings `ffmpeg-the-third` and `ffmpeg-sys-the-third`
 have separate WTFPL license declarations.
@@ -434,7 +385,23 @@ Static linking means additional LGPL distribution requirements must
 be considered separately. This notice alone does not establish that
 all such requirements have been satisfied.
 
-## 6. SDL2 2.26.4
+## 6. dav1d 1.5.1
+
+AV1 video decoding uses dav1d (VideoLAN), statically linked into
+the executable through FFmpeg's `libdav1d` wrapper.
+
+License: BSD-2-Clause.
+Copyright (c) 2018-2019, VideoLAN and dav1d authors. All rights reserved.
+
+License material: `COPYING` from the dav1d source, also installed by
+vcpkg as `share/dav1d/copyright`. BSD-2-Clause requires the copyright
+notice, the list of conditions and the disclaimer to be reproduced in
+the documentation or other materials provided with binary distributions;
+include this text with the release.
+
+## 7. SDL2 2.32.10
+
+SDL2 2.32.10 is the source bundled by `sdl2-sys` 0.39.0 and is built and statically linked into the executable (zlib license). HIDAPI is offered under a choice of licenses; this project uses it under the BSD-style license.
 
 Native SDL2 license material:
 `LICENSE.txt`
@@ -449,9 +416,9 @@ license declarations.
 The presence of HIDAPI license files does not by itself establish
 which optional backend components were included in the final binary.
 
-Local preparation source: `release/license-staging/licenses/native/SDL2-2.26.4/`. Include the reviewed applicable texts with the release; the presence of files in local staging is not proof that every optional HIDAPI component was linked.
+Local preparation source: `release/license-staging/licenses/native/SDL2-2.32.10/`. Include the reviewed applicable texts with the release; the presence of files in local staging is not proof that every optional HIDAPI component was linked.
 
-## 7. UnRAR 0.5.8
+## 8. UnRAR 0.5.8
 
 Used for RAR archive reading and extraction.
 
@@ -464,11 +431,11 @@ Local preparation source: `release/license-staging/licenses/native/UnRAR-0.5.8/`
 The Rust wrapper packages `unrar` and `unrar_sys` have their own
 license declarations listed above.
 
-## 8. License Text Archive
+## 9. License Text Archive
 
 Collected license texts currently reside in the maintainer's local preparation tree at `release/license-staging/licenses/`, including native, font, and Rust-crate materials. The directory is ignored by `.gitignore` and is not itself part of the public source repository or Windows ZIP. The Windows release script copies these materials only after the release license review is explicitly approved. The local inventory reports packages without recognized original license files; applicability and any shared-license coverage still require review. Do not interpret this inventory or the copied directory alone as a complete compliance determination.
 
-## 9. Scope
+## 10. Scope
 
 This document records declared package licenses and candidate materials
 identified during Windows x64 release preparation. It does not assert that

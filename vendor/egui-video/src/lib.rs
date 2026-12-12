@@ -197,6 +197,8 @@ pub struct Player {
     subtitle_thread: Option<Guard>,
     ctx_ref: egui::Context,
     last_seek_ms: Option<i64>,
+    /// seek 進行中又收到新的 seek 要求時，只記住最新的一個（目標比例, 是否近似），做完再接著執行
+    pending_seek: Option<(f32, bool)>,
     preseek_player_state: Option<PlayerState>,
     #[cfg(feature = "from_bytes")]
     temp_file: Option<NamedTempFile>,
@@ -260,7 +262,18 @@ pub struct VideoStreamer {
     pending_frame: Option<ColorImage>,
     pending_frame_timestamp_ms: Option<i64>,
     processed_timestamp_ms: Option<i64>,
+    /// 已經對解碼器送出 EOF（解碼器進入排空狀態，不能再接著往下解，必須先 flush）
+    eof_sent: bool,
+    /// 影片畫格轉 RGB 用的縮放器；每一幀重新建立很浪費（4K 影片尤其明顯），所以建立一次後重複使用
+    scaler: Option<SendScaler>,
 }
+
+/// `swscale` 的縮放器本身沒有執行緒親和性；這個包裝只讓它能跟著串流一起放進 `Mutex` 在不同執行緒間搬移。
+/// 使用時一律持有串流的鎖，不會有兩個執行緒同時使用它。
+struct SendScaler(Context);
+
+// SAFETY: 見上方說明。
+unsafe impl Send for SendScaler {}
 
 /// Streams audio.
 pub struct AudioStreamer {
@@ -359,6 +372,7 @@ impl Player {
     }
     fn reset(&mut self) {
         self.last_seek_ms = None;
+        self.pending_seek = None;
         self.video_elapsed_ms_override = None;
         self.video_elapsed_ms.set(0);
         self.audio_elapsed_ms.set(0);
@@ -404,8 +418,22 @@ impl Player {
     }
     /// Seek to a location in the stream.
     pub fn seek(&mut self, seek_frac: f32) {
+        self.seek_inner(seek_frac, false);
+    }
+    /// 近似 seek：影片只跳到目標之前最近的關鍵幀就停（不逐幀解碼到精確位置），速度很快，
+    /// 適合按住方向鍵快速倒退這類連續跳轉；放開後請再呼叫一次 [`Player::seek`] 精準對位。
+    pub fn seek_approx(&mut self, seek_frac: f32) {
+        self.seek_inner(seek_frac, true);
+    }
+    fn seek_inner(&mut self, seek_frac: f32, approximate: bool) {
         let current_state = self.player_state.get();
-        if !matches!(current_state, PlayerState::SeekingInProgress) {
+        if matches!(current_state, PlayerState::SeekingInProgress) {
+            // 前一次 seek 還沒做完：不要丟掉這次要求，只記住最新的目標，做完後立刻接著跳
+            self.pending_seek = Some((seek_frac, approximate));
+            self.last_seek_ms = Some((seek_frac as f64 * self.duration_ms as f64) as i64);
+            return;
+        }
+        {
             match current_state {
                 PlayerState::Stopped | PlayerState::EndOfFile => {
                     self.preseek_player_state = Some(PlayerState::Paused);
@@ -427,18 +455,18 @@ impl Player {
 
             if let Some(audio_streamer) = audio_streamer.take() {
                 std::thread::spawn(move || {
-                    audio_streamer.lock().seek(seek_frac);
+                    audio_streamer.lock().seek(seek_frac, false);
                 });
             };
             if let Some(subtitle_streamer) = subtitle_streamer.take() {
                 self.current_subtitles.clear();
                 std::thread::spawn(move || {
                     subtitle_queue.lock().clear();
-                    subtitle_streamer.lock().seek(seek_frac);
+                    subtitle_streamer.lock().seek(seek_frac, false);
                 });
             };
             std::thread::spawn(move || {
-                video_streamer.lock().seek(seek_frac);
+                video_streamer.lock().seek(seek_frac, approximate);
             });
         }
     }
@@ -554,6 +582,9 @@ impl Player {
                         }
                         self.video_elapsed_ms_override = None;
                         self.last_seek_ms = None;
+                        if let Some((frac, approximate)) = self.pending_seek.take() {
+                            self.seek_inner(frac, approximate);
+                        }
                     } else {
                         self.video_elapsed_ms_override = Some(last_seek_ms);
                     }
@@ -1205,13 +1236,29 @@ impl Player {
             .best(Type::Video)
             .ok_or(ffmpeg::Error::StreamNotFound)?;
         let video_stream_index = StreamIndex::from(video_stream.index());
+        // 這個 FFmpeg 沒有 AV1 軟體解碼器（libdav1d／libaom）時，內建的 AV1 解碼器只支援硬體加速，
+        // 而這裡沒有啟用硬體解碼，所以每個封包都會解碼失敗。直接回報不支援，不要進入播放。
+        if video_stream.parameters().id() == ffmpeg::codec::Id::AV1
+            && ffmpeg::decoder::find_by_name("libdav1d").is_none()
+            && ffmpeg::decoder::find_by_name("libaom-av1").is_none()
+        {
+            return Err(anyhow::anyhow!("這個版本不支援 AV1 影片"));
+        }
 
         let video_elapsed_ms = Shared::new(0);
         let audio_elapsed_ms = Shared::new(0);
         let player_state = Shared::new(PlayerState::Stopped);
 
-        let video_context =
+        let mut video_context =
             ffmpeg::codec::context::Context::from_parameters(video_stream.parameters())?;
+        // 透過函式庫 API 開啟的解碼器預設只用 1 個執行緒（thread_count = 1）。
+        // HEVC 等高負載格式在 seek 時要連續解很多畫格，單執行緒會成為瓶頸，
+        // 所以改成 frame threading，並讓 FFmpeg 依 CPU 核心數自動決定執行緒數。
+        video_context.set_threading(ffmpeg::codec::threading::Config {
+            kind: ffmpeg::codec::threading::Type::Frame,
+            count: 0,
+            ..Default::default()
+        });
         let video_decoder = video_context.decoder().video()?;
         let avg_frame_rate = video_stream.avg_frame_rate();
         let real_frame_rate = video_stream.rate();
@@ -1241,6 +1288,8 @@ impl Player {
             pending_frame: None,
             pending_frame_timestamp_ms: None,
             processed_timestamp_ms: None,
+            eof_sent: false,
+            scaler: None,
         };
         let options = PlayerOptions::default();
         let texture_handle =
@@ -1271,6 +1320,7 @@ impl Player {
             audio_elapsed_ms,
             size,
             last_seek_ms: None,
+            pending_seek: None,
             duration_ms,
             options,
             video_elapsed_ms_override: None,
@@ -1380,6 +1430,12 @@ impl std::fmt::Display for StreamInfo {
     }
 }
 
+/// 往前跳的距離不超過這個毫秒數時，直接從目前解碼位置往前解碼，不退回關鍵幀。
+const FORWARD_IN_PLACE_MAX_MS: i64 = 6_000;
+
+/// 連續餵了這麼多個封包還是沒有輸出任何畫面，就放棄這一次（避免無止盡地讀下去）。
+const MAX_PACKETS_WITHOUT_FRAME: u32 = 20_000;
+
 /// Streams data.
 pub trait Streamer: Send {
     /// The associated type of frame used for the stream.
@@ -1387,25 +1443,36 @@ pub trait Streamer: Send {
     /// The associated type after the frame is processed.
     type ProcessedFrame;
     /// Seek to a location within the stream.
-    fn seek(&mut self, seek_frac: f32) {
+    ///
+    /// `approximate` 為 true 時（只有影片串流用）：跳到目標之前最近的關鍵幀、顯示那一格就結束，
+    /// 不逐幀解碼到精確目標，換取很快的速度。
+    fn seek(&mut self, seek_frac: f32, approximate: bool) {
         let target_ms = (seek_frac as f64 * self.duration_ms() as f64) as i64;
         let seek_completed = millisec_approx_eq(target_ms, self.elapsed_ms().get());
         // stop seeking near target so we dont waste cpu cycles
         if !seek_completed {
+            let seeking_backwards = target_ms < self.elapsed_ms().get();
+            // 短距離往前跳：解碼器本來就在目前位置附近，直接接著往前解碼即可，
+            // 不必退回上一個關鍵幀重新解碼（長 GOP 的 HEVC 影片差很多）
+            let in_place =
+                !approximate && !seeking_backwards && self.can_seek_forward_in_place(target_ms);
             self.prepare_seek(target_ms);
             let elapsed_ms = self.elapsed_ms().clone();
             let currently_behind_target = || elapsed_ms.get() < target_ms;
 
-            let seeking_backwards = target_ms < self.elapsed_ms().get();
             let target_ts = millisec_to_timestamp(target_ms, rescale::TIME_BASE);
 
             // TODO: propogate error
-            if self.input_context().seek(target_ts, ..target_ts).is_ok() {
-                self.decoder().flush();
+            let seek_ok = in_place || self.input_context().seek(target_ts, ..target_ts).is_ok();
+            if seek_ok {
+                if !in_place {
+                    self.decoder().flush();
+                    self.on_decoder_flushed();
+                }
                 let mut previous_elapsed_ms = self.elapsed_ms().get();
 
                 // this drop frame loop lets us refresh until current_ts is accurate
-                if seeking_backwards {
+                if seeking_backwards && !approximate {
                     while !currently_behind_target() {
                         let next_elapsed_ms = self.elapsed_ms().get();
                         if next_elapsed_ms > previous_elapsed_ms {
@@ -1421,10 +1488,12 @@ pub trait Streamer: Send {
                 }
 
                 // // this drop frame loop drops frames until we are at desired
-                while currently_behind_target() {
-                    if let Err(e) = self.drop_frames() {
-                        if is_ffmpeg_eof_error(&e) {
-                            break;
+                if !approximate {
+                    while currently_behind_target() {
+                        if let Err(e) = self.drop_frames() {
+                            if is_ffmpeg_eof_error(&e) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -1441,6 +1510,12 @@ pub trait Streamer: Send {
             self.player_state().set(PlayerState::SeekingFinished);
         }
     }
+    /// 能不能略過容器 seek、直接從目前解碼位置往前解碼到目標（預設不行，影片串流會覆寫）。
+    fn can_seek_forward_in_place(&self, _target_ms: i64) -> bool {
+        false
+    }
+    /// 解碼器被 flush 之後呼叫（讓串流清掉與解碼器狀態有關的旗標）。
+    fn on_decoder_flushed(&mut self) {}
     /// Reset stream-specific timing state before seeking.
     fn prepare_seek(&mut self, _target_ms: i64) {}
     /// The type of data this stream corresponds to.
@@ -1503,16 +1578,21 @@ pub trait Streamer: Send {
     }
     /// Keep recieving packets until a frame can be decoded.
     fn recieve_next_packet_until_frame(&mut self) -> Result<Self::ProcessedFrame> {
-        match self.recieve_next_frame() {
-            Ok(frame_result) => Ok(frame_result),
-            Err(e) => {
-                // dbg!(&e, is_ffmpeg_incomplete_error(&e));
-                if is_ffmpeg_incomplete_error(&e) {
+        // 解碼器還需要更多封包時（EAGAIN）就繼續餵下一個封包。
+        // 這裡用迴圈並限制次數，不用遞迴：如果解碼器一直不輸出畫面
+        // （例如缺少對應的解碼器），遞迴會一路堆疊下去直到程式崩潰。
+        let mut attempts = 0_u32;
+        loop {
+            match self.recieve_next_frame() {
+                Ok(frame_result) => return Ok(frame_result),
+                Err(e) if is_ffmpeg_incomplete_error(&e) => {
+                    attempts += 1;
+                    if attempts > MAX_PACKETS_WITHOUT_FRAME {
+                        return Err(anyhow::anyhow!("解碼器長時間沒有輸出畫面"));
+                    }
                     self.recieve_next_packet()?;
-                    self.recieve_next_packet_until_frame()
-                } else {
-                    Err(e)
                 }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -1613,6 +1693,7 @@ impl Streamer for VideoStreamer {
         let beginning_seek = beginning.rescale((1, 1), rescale::TIME_BASE);
         let _ = self.input_context.seek(beginning_seek, ..beginning_seek);
         self.video_decoder.0.flush();
+        self.eof_sent = false;
         self.video_elapsed_ms.set(0);
         self.last_frame_timestamp_ms = None;
         self.presentation_origin_ms = None;
@@ -1649,9 +1730,20 @@ impl Streamer for VideoStreamer {
                 self.video_decoder.send_packet(&packet)?;
             }
         } else {
+            self.eof_sent = true;
             self.video_decoder.send_eof()?;
         }
         Ok(())
+    }
+    fn can_seek_forward_in_place(&self, target_ms: i64) -> bool {
+        let elapsed = self.video_elapsed_ms.get();
+        !self.eof_sent
+            && elapsed >= 0
+            && target_ms > elapsed
+            && target_ms - elapsed <= FORWARD_IN_PLACE_MAX_MS
+    }
+    fn on_decoder_flushed(&mut self) {
+        self.eof_sent = false;
     }
     fn on_idle(&mut self) {
         self.playback_last_tick = None;
@@ -1710,16 +1802,30 @@ impl Streamer for VideoStreamer {
     }
     fn process_frame(&mut self, frame: Self::Frame) -> Result<Self::ProcessedFrame> {
         let mut rgb_frame = Video::empty();
-        let mut scaler = Context::get(
-            frame.format(),
-            frame.width(),
-            frame.height(),
-            Pixel::RGB24,
-            frame.width(),
-            frame.height(),
-            Flags::BILINEAR,
-        )?;
-        scaler.run(&frame, &mut rgb_frame)?;
+        let (format, width, height) = (frame.format(), frame.width(), frame.height());
+        match self.scaler.as_mut() {
+            // 來源格式或大小沒變時，`cached` 會直接沿用原本的內部設定
+            Some(scaler) => {
+                scaler
+                    .0
+                    .cached(format, width, height, Pixel::RGB24, width, height, Flags::BILINEAR)
+            }
+            None => {
+                self.scaler = Some(SendScaler(Context::get(
+                    format,
+                    width,
+                    height,
+                    Pixel::RGB24,
+                    width,
+                    height,
+                    Flags::BILINEAR,
+                )?));
+            }
+        }
+        let Some(scaler) = self.scaler.as_mut() else {
+            return Err(anyhow::anyhow!("內部錯誤：縮放器不存在"));
+        };
+        scaler.0.run(&frame, &mut rgb_frame)?;
 
         let timestamp_ms = self.next_frame_timestamp_ms(&frame);
         let image = video_frame_to_image(rgb_frame);
@@ -1904,7 +2010,10 @@ impl Streamer for SubtitleStreamer {
         self.next_packet = None;
         // bandaid: subtitle decoder is always ahead of video decoder, so we need to seek it back to the
         // video decoder's location in order so that we don't miss possible subtitles when switching streams
-        self.seek(self.primary_elapsed_ms().get() as f32 / self.duration_ms as f32);
+        self.seek(
+            self.primary_elapsed_ms().get() as f32 / self.duration_ms as f32,
+            false,
+        );
         self.subtitles_queue.lock().clear();
         self.subtitle_decoder = new_decoder;
         new_stream_index

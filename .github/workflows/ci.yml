@@ -1,6 +1,8 @@
-# 這個 CI 只做「不需要編譯 FFmpeg」的檢查：格式、相依漏洞、授權／來源。
-# 完整編譯需要 FFmpeg 靜態函式庫（Windows 用 vcpkg 約 30 分鐘、macOS 自行編譯），
-# 所以編譯與打包在本機執行（見 BUILDING.md）。未測試過：第一次推上 GitHub 後請看 Actions 頁籤的結果。
+# 格式、相依漏洞、授權／來源，以及 clippy（含測試程式碼的型別檢查）。
+# 完整編譯與 `cargo test` 需要 FFmpeg 靜態函式庫（Windows 用 vcpkg overlay 約 30 分鐘、macOS 自行編譯），
+# 所以連結、測試與打包在本機執行（見 BUILDING.md）。
+# clippy 只做到「編譯檢查」不連結，用 Ubuntu 系統的 FFmpeg 標頭檔即可；Windows 專用的程式碼不在這裡檢查。
+# 未測試過：第一次推上 GitHub 後請看 Actions 頁籤的結果。
 name: CI
 
 on:
@@ -22,6 +24,24 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg headers and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake clang libclang-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libavdevice-dev libswscale-dev libswresample-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # --all-targets 讓單元測試的程式碼也經過編譯檢查（測試本身在本機以 cargo test 執行）
+      - run: cargo clippy --all-targets
 
   audit:
     runs-on: ubuntu-latest

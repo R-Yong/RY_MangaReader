@@ -5,6 +5,14 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # egui / eframe 必須固定在 0.29.x：vendor 的 egui-video 只支援 0.29，升級要整個移植。
+    # 只擋 major 與 minor（0.x 的第二碼），patch 仍會收到更新。
+    # "egui*" 同時涵蓋 egui、egui-video、egui_glow、egui-winit。
+    ignore:
+      - dependency-name: "eframe"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "egui*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

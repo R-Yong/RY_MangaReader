@@ -25,9 +25,9 @@ Copy-Item C:\vcpkg-ffmpeg7\ports\ffmpeg C:\vcpkg-overlay\ffmpeg -Recurse
 Invoke-WebRequest https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.5.tar.gz -OutFile $env:TEMP\n7.1.5.tar.gz
 (Get-FileHash -Algorithm SHA512 $env:TEMP\n7.1.5.tar.gz).Hash.ToLower()
 
-# 3. 編譯靜態 FFmpeg（約 30 分鐘；features 用預設，不要加 gpl / x264 / x265）
+# 3. 編譯靜態 FFmpeg（約 30 分鐘；預設 features 加上 dav1d（AV1 解碼，BSD-2-Clause），不要加 gpl / x264 / x265）
 C:\vcpkg-ffmpeg7\vcpkg remove ffmpeg:x64-windows-static-md
-C:\vcpkg-ffmpeg7\vcpkg install ffmpeg:x64-windows-static-md --overlay-ports=C:\vcpkg-overlay
+C:\vcpkg-ffmpeg7\vcpkg install ffmpeg[dav1d]:x64-windows-static-md --overlay-ports=C:\vcpkg-overlay
 
 # 4. 編譯與打包程式
 $env:VCPKG_ROOT = "C:\vcpkg-ffmpeg7"
@@ -37,7 +37,7 @@ cargo clean -p ffmpeg-sys-the-third      # 不清掉可能沿用舊的連結結�
 
 若 vcpkg 套用修補時出現 `patch failed`，通常是 7.1.5 已經包含該修補，從 `portfile.cmake` 的 `PATCHES` 清單移除那個檔案即可。
 
-輸出：`dist\windows\RY_MangaReader.exe`、`SHA256.txt`、`ffmpeg-license-evidence.txt`（FFmpeg 授權佐證，**必須是 LGPL**）。
+輸出：`dist\windows\RY_MangaReader.exe`、`SHA256.txt`、`ffmpeg-license-evidence.txt`（FFmpeg 授權佐證，**必須是 LGPL**；configure 參數應含 `--enable-libdav1d`）。
 
 **驗證升級成功**：`findstr /m /c:"n7.1.5" dist\windows\RY_MangaReader.exe` 應該找得到，`n7.1.2` 應該找不到。
 
@@ -47,7 +47,8 @@ macOS 建置腳本保留供作者私人使用；其輸出不屬本專案公開�
 
 ## 重現檢查清單
 
-- [ ] `Cargo.lock` 隨原始碼提供（鎖定 514 個套件版本）
+- [ ] `Cargo.lock` 隨原始碼提供（v2.1.0 鎖定 384 個套件版本）
 - [ ] FFmpeg 版本、tag、configure 參數、修補檔、`ffmpeg-license-evidence.txt`
+- [ ] dav1d 版本（v2.1.0 為 1.5.1）與其授權檔
 - [ ] vcpkg revision（Windows；無法可靠取得時明確標記缺失）
 - [ ] 發布二進位的 SHA256

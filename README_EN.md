@@ -11,12 +11,17 @@ RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (
 - Supports PDF reading with page-by-page rendering and thumbnail previews.
 - Supports video formats including WebM, FLV, MPG/MPEG, MKV, AVI, WMV, RMVB, MP4, and MOV, using FFmpeg for decoding.
 - Supports folders and ZIP / CBZ, RAR / CBR, and 7z / CB7 archives.
-- Folder tree and file list on the left, with thumbnail browsing on the right.
-- Sort files by name, type, or modification date, in ascending or descending order.
+- Chinese and Japanese filenames inside ZIP archives are decoded automatically (Big5, GBK, or Shift-JIS), so older archives no longer show garbled names.
+- Folder tree and file list on the left, with thumbnail browsing on the right. The file list can be filtered with the search box.
+- Sort files by name, type, modification date, or file size, in ascending or descending order.
 - Automatically saves settings and reading progress.
 - Supports single-page and double-page viewing, separate cover display, and left-to-right / right-to-left page arrangement.
 - Supports image viewing and animated GIF / animated WebP playback.
-- Supports video playback, volume control, seeking, and fast forward / rewind.
+- A magnifier can be toggled while reading (middle mouse button or the 🔍 toolbar button).
+- Supports video playback, volume control, seeking, and fast forward / rewind, including AV1 video.
+- File management: while browsing thumbnails, delete, cut, copy, and paste files from the right-click menu or with keyboard shortcuts. Deleted items always go to the Recycle Bin, after a confirmation prompt.
+- Themes: Light, Dark, or System, selectable from the **Theme** menu.
+- The interface is available in Traditional Chinese, Simplified Chinese, English, and Japanese.
 
 ### Data Storage Locations
 
@@ -33,15 +38,15 @@ Go to the GitHub Releases page and download the latest version.
 
 **Windows x64**
 
-1. Download `RY_MangaReader-2.0.0-Windows-x64.zip`.
+1. Download `RY_MangaReader-v2.1.0-windows-x64.zip`.
 2. Extract the ZIP archive.
 3. Run `RY_MangaReader.exe`.
 
 The Microsoft Visual C++ Redistributable (x64) is required. If the application reports that `VCRUNTIME140.dll` is missing, install the redistributable first.
 
-RY_MangaReader-2.0.1-Windows-x64.zip 
+RY_MangaReader-v2.1.0-windows-x64.zip
 
-SHA-256: 153DF0EDA2FBFEC6ECB566E7A6E9F7D8E73330E3A864B0D20C4B229DDAD3C189
+SHA-256: 8ec0b433ae437d42ce37894b6bfcc21bae9f8072035f5771a8c1f5af9b036fe7
 
 ## User Interface
 
@@ -72,6 +77,15 @@ When no file is open, the right side displays thumbnails for images, videos, PDF
 - Double-click a thumbnail to open the file or enter the folder.
 - Hover over a thumbnail to see its modification date and file size.
 - Adjust thumbnail size using the control in the upper-right corner.
+- Right-click a thumbnail to open, delete, cut, copy, or paste.
+
+### File Management
+
+- A confirmation dialog always appears before deleting: press `Enter` to confirm or `Esc` to cancel. Confirmed items are moved to the Recycle Bin, not permanently deleted.
+- While viewing images from a folder or playing a video, press `Delete` to delete the current file. The next item opens automatically; if it was the last item, the view returns to thumbnail browsing. Individual pages inside archives cannot be deleted.
+- Cut, copy, and paste work only within this application and do not share the Windows Explorer clipboard. One item is remembered at a time.
+- When pasting, a file with the same name is never overwritten; the pasted file is renamed to `name (2).ext`.
+- Cutting across drives copies the file first, then moves the source to the Recycle Bin.
 
 When a file is opened, the right side switches to the reading or video playback view.
 
@@ -84,11 +98,18 @@ When a file is opened, the right side switches to the reading or video playback 
 | `Shift + ←` / `Shift + →` | Move one page or one spread, depending on the current viewing mode |
 | `PageDown` / `PageUp` | Move forward / backward by 10 pages; stops at the first or last page |
 | `Home` / `End` | First page / last page |
-| Click the left / right mouse button | Previous page / next page |
+| Left / right mouse button (while reading) | Next page / previous page |
 | `←` `→` `↑` `↓` (thumbnail browsing) | Move the selection; the view scrolls automatically |
 | `Enter` (thumbnail browsing) | Open the selected file |
 | `Home` / `End` (thumbnail browsing) | Select the first / last item |
 | `Backspace` | While viewing an image, archive, or folder: close it and return to thumbnails. While browsing thumbnails: go to the parent folder and select the folder just left |
+| `Esc` | In fullscreen: exit fullscreen. While reading or playing: close and return to thumbnails |
+| `Delete` | While browsing thumbnails: delete the selected item. While viewing folder images or playing a video: delete the current file (a confirmation prompt appears first; items go to the Recycle Bin) |
+| `Enter` / `Esc` (delete confirmation) | Confirm / cancel the deletion |
+| `Ctrl + X` (thumbnail browsing) | Cut the selected item |
+| `Ctrl + C` (thumbnail browsing) | Copy the selected item |
+| `Ctrl + V` (thumbnail browsing) | Paste into the current folder (renamed automatically if the name exists; never overwrites) |
+| Middle mouse button (while reading) | Toggle the magnifier |
 | `F5` | Refresh the current folder |
 | `S` | Toggle double-page view (single-page view is the default) |
 | `R` | Change double-page arrangement (right-to-left / left-to-right); affects only the left-right placement of the two pages |
@@ -134,7 +155,7 @@ Video volume is retained when switching between videos and is remembered after r
 
 Sorting is applied consistently to the left-side file list, thumbnails, and page order when browsing folders or individual images.
 
-- Sort by name, type, or modification date.
+- Sort by name, type, modification date, or file size.
 - Each sorting method supports ascending and descending order.
 - Type is determined by file extension; files of the same type are then sorted by name.
 - Folders are always listed before files.
@@ -144,8 +165,9 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 
 ### Archives
 
-- RAR / 7z thumbnails use the first image in the archive's internal order. This may differ from the first image after sorting.
-- Thumbnail generation may take longer for large archives or when large non-image files appear before the first image.
+- Archive thumbnails use the first page as shown when reading (natural filename order).
+- Thumbnail generation may take longer for large solid RAR / 7z archives.
+- Files inside archives that are not displayed (videos, PDFs, and so on) are skipped and do not prevent the archive from opening.
 - Password-protected archives, split archives, LZH, and CAB are not currently supported.
 - Videos inside archives cannot be played.
 
@@ -162,42 +184,21 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - PDF rendering is implemented in pure Rust.
 - Password-protected PDFs are not currently supported.
 - Some advanced transparency effects or non-embedded fonts may not render correctly.
-- Maximum PDF file size: 256 MiB.
+- Maximum PDF file size: 512 MiB.
+- PDFs larger than 256 MiB do not get a thumbnail, but can still be opened and read.
 - Maximum number of pages: 20,000.
 - Pages are rendered in the background, with a maximum width or height of 4096 pixels.
 
 ### Video
 
 - Video decoding uses a minimal FFmpeg build statically linked into the application.
-- The build includes only FFmpeg's built-in decoders and does not include third-party libraries such as libvpx or dav1d.
-- As a result, some video codecs may not be playable; for example, AV1 may not be supported.
+- The build includes FFmpeg's built-in decoders plus dav1d for AV1 decoding. No other third-party decoding libraries (such as libvpx) are included.
+- AV1 is decoded in software, so high-resolution AV1 video may not play smoothly on older computers.
 - Actual playback support depends on the video's encoding format and the decoders included in the build.
 
 ### Offline Operation and Network Limitations
 
 This software is a standalone, offline application. All operations are performed locally on the user's device, and no user account or password is provided or required. It does not support online content browsing or streaming, and cannot access comics, images, or videos hosted on the internet. It only supports opening and viewing files stored locally on the user's device.
-
-## Building
-
-### Development Environment
-
-- Rust: https://rustup.rs
-- Windows x64: Visual Studio Build Tools are also required. Install the **Desktop development with C++** workload (required for RAR support).
-
-### FFmpeg and SDL2
-
-- Windows x64 uses FFmpeg 7.1.5 with static linking.
-- FFmpeg is built under the LGPL 2.1-or-later license, with GPL, nonfree, and version3 components disabled.
-- SDL2 is built using the bundled configuration provided by `egui-video`.
-- Windows builds use the vcpkg `x64-windows-static-md` triplet and an FFmpeg overlay port.
-
-For complete build instructions, see `BUILDING.md`.
-
-## Distribution
-
-FFmpeg and SDL2 are statically linked. The Windows x64 executable still requires the Microsoft Visual C++ Redistributable (for example, `VCRUNTIME140.dll`).
-
-When redistributing the application, include the applicable license files and third-party notices. See the [License](#license) section and `THIRD_PARTY_NOTICES.md`.
 
 ## License
 
@@ -230,32 +231,9 @@ FFmpeg is not developed by this project. FFmpeg is a trademark of Fabrice Bellar
 ### Other Third-Party Components
 
 - This software is based in part on the work of the Independent JPEG Group.
+- **dav1d**: AV1 decoding uses VideoLAN's dav1d, licensed under BSD-2-Clause and statically linked into the executable.
 - **UnRAR**: RAR extraction uses RARLAB's UnRAR source code, compiled through the `unrar` crate. It may be used for extraction, but must not be used to recreate the RAR compression algorithm. Copyright belongs to Alexander Roshal.
 
 The main third-party packages and their versions are listed in `THIRD_PARTY_NOTICES.md` and `SBOM.spdx.json`. Refer to each package's own license for its applicable terms.
 
-You can generate a package license list using:
-
-```powershell
-cargo install cargo-license
-cargo license
-```
-
-Or:
-
-```powershell
-cargo install cargo-about
-```
-
-Major third-party packages include:
-
-- **GUI**: egui, eframe
-- **Images**: image
-- **Archives**: zip, unrar, sevenz-rust2
-- **File dialogs**: rfd
-- **Date and encoding**: chrono, encoding_rs
-- **Video**: egui-video, ffmpeg-the-third, SDL2 (audio)
-
 This reader was independently designed and written based on its intended functionality. It does not include code, icons, or assets from other reading applications.
-
-

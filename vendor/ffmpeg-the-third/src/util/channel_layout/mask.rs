@@ -88,6 +88,13 @@ impl ChannelLayoutMask {
         unsafe { av_get_channel_layout_nb_channels(self.bits()) }
     }
 
+    // 本地新增：egui-video 的音訊診斷訊息會呼叫 resampler 定義的 `channel_layout.description()`。
+    // FFmpeg 7 時那是 AvChannelLayoutOwner（本來就有 description），FFmpeg 7 以前則是這個遮罩型別，
+    // 補上同名方法讓兩種組態都能編譯；只用於除錯輸出，所以直接顯示遮罩值，不呼叫已棄用的 FFmpeg API。
+    pub fn description(&self) -> String {
+        format!("mask {:#x}", self.bits())
+    }
+
     pub fn default(number: i32) -> ChannelLayoutMask {
         unsafe {
             ChannelLayoutMask::from_bits_truncate(

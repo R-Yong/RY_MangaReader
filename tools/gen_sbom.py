@@ -35,7 +35,8 @@ def resolve(dep):
                 return c
     return cands[0] if len(cands) == 1 else None
 
-root = next(p for p in pk if p["src"] is None)
+# vendor/ 下的 path 相依也沒有 source，所以要指名找本專案，不能取第一個沒有 source 的套件
+root = next(p for p in pk if p["name"] == "ry-mangareader")
 packages, rels = [], []
 for p in pk:
     pid = spdxid(p["name"], p["ver"])
@@ -66,13 +67,20 @@ extra = [
      "靜態連結；授權依 vcpkg configure 記錄判定（無 --enable-gpl/version3/nonfree），"
      "請以 ffmpeg-license-evidence.txt（讀自 avutil 靜態函式庫）佐證；Windows 透過 vcpkg overlay port 建置，可能含 vcpkg 修補。",
      "pkg:generic/ffmpeg@7.1.5"),
+    ("SPDXRef-Package-dav1d", "dav1d", "1.5.1",
+     "https://code.videolan.org/videolan/dav1d/-/archive/1.5.1/dav1d-1.5.1.tar.gz",
+     "NOASSERTION", "BSD-2-Clause",
+     "靜態連結；FFmpeg 以 --enable-libdav1d 建置，提供 AV1 軟體解碼；由 vcpkg 建置。",
+     "pkg:generic/dav1d@1.5.1"),
     ("SPDXRef-Package-unrar-source", "UnRAR (RARLAB source, bundled by unrar_sys)", "NOASSERTION",
      "NOASSERTION", "NOASSERTION", "LicenseRef-UnRAR",
      "靜態連結（C++）；RARLAB 自訂授權，與 GPL 不相容；版本待查 unrar_sys 原始碼。",
      None),
-    ("SPDXRef-Package-SDL2", "SDL2 (bundled by sdl2-sys)", "NOASSERTION",
-     "NOASSERTION", "NOASSERTION", "NOASSERTION",
-     "靜態連結；一般為 zlib license，版本待查 sdl2-sys 0.37.0 原始碼。", None),
+    ("SPDXRef-Package-SDL2", "SDL2 (bundled by sdl2-sys)", "2.32.10",
+     "https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz",
+     "NOASSERTION", "Zlib",
+     "靜態連結；sdl2-sys 0.39.0 內附的 SDL 2.32.10 原始碼（SDL_version.h）。HIDAPI 採其 BSD 授權選項。",
+     "pkg:generic/sdl2@2.32.10"),
 ]
 for pid, name, ver, dl, lc, ld, cm, purl in extra:
     e = {"SPDXID": pid, "name": name, "versionInfo": ver, "downloadLocation": dl,
@@ -87,8 +95,9 @@ for pid, name, ver, dl, lc, ld, cm, purl in extra:
 
 doc = {
     "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
-    "name": "RY MangaReader 2.0.0 SBOM",
-    "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.0.0-" +
+    # 版本跟著 Cargo.lock 的根套件走，升版時不用再改這支腳本
+    "name": f"RY MangaReader {root['ver']} SBOM",
+    "documentNamespace": f"https://example.invalid/spdx/ry-mangareader-{root['ver']}-" +
                          hashlib.sha256(lock.encode()).hexdigest()[:16],
     "creationInfo": {"created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                      "creators": ["Tool: tools_gen_sbom.py (generated from Cargo.lock)"],

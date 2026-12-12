@@ -7,18 +7,21 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
 
     link_static_ffmpeg_system_libs();
 
     #[cfg(windows)]
     {
+        // 版本號一律取自 Cargo.toml，避免 exe 內嵌版本和套件版本不一致
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "RY MangaReader");
         res.set("FileDescription", "RY MangaReader");
         res.set("OriginalFilename", "RY_MangaReader.exe");
-        res.set("FileVersion", "2.0.0.0");
-        res.set("ProductVersion", "2.0");
+        res.set("FileVersion", &format!("{version}.0"));
+        res.set("ProductVersion", &version);
         res.set("LegalCopyright", "Copyright (c) 2026 R-Yong");
         if let Err(e) = res.compile() {
             // 嵌入失敗（例如沒有 Windows SDK）不影響程式本身，只是 exe 會是預設圖示

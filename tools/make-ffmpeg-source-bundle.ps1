@@ -147,6 +147,18 @@ try {
     Copy-Item (Join-Path $logDir "$Triplet.vcpkg_abi_info.txt") (Join-Path $stage "vcpkg-abi-buildtree.txt")
     Copy-Item (Join-Path $installed "share\ffmpeg\vcpkg.spdx.json") (Join-Path $stage "vcpkg-ffmpeg.spdx.json")
 
+    # From v2.1.0 FFmpeg is configured with --enable-libdav1d and links dav1d statically (BSD-2-Clause).
+    # BSD-2-Clause needs no source offer, but a rebuild needs the same dav1d, so ship its license and vcpkg version data.
+    $dav1dShare = Join-Path $installed "share\dav1d"
+    if (Test-Path -LiteralPath (Join-Path $dav1dShare "copyright")) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $stage "dav1d") | Out-Null
+        Copy-Item (Join-Path $dav1dShare "copyright") (Join-Path $stage "dav1d\COPYING")
+        foreach ($name in @("vcpkg.spdx.json", "vcpkg_abi_info.txt")) {
+            $file = Join-Path $dav1dShare $name
+            if (Test-Path -LiteralPath $file) { Copy-Item $file (Join-Path $stage "dav1d\$name") }
+        }
+    }
+
     $tripletPattern = [regex]::Escape($Triplet)
     $buildLogs = @(Get-ChildItem $logDir -File | Where-Object {
         ($_.Name -match "^build-$tripletPattern-rel-" -or
@@ -192,7 +204,7 @@ This material is pinned to FFmpeg 7.1.5 (n7.1.5) and vcpkg triplet x64-windows-s
 
 1. Use the vcpkg revision recorded in BUILD-INFO.txt, the included complete overlay port, and the matching Windows MSVC toolchain. If the revision or a required tool version is marked NOT RECORDED/NOT AVAILABLE, that input still needs to be recovered from the original build environment.
 2. Use the included FFmpeg source archive and verify its SHA512 against BUILD-INFO.txt and the portfile. `ffmpeg-source-clean` is the extracted clean source tree; apply the 13 portfile-referenced patches with the included overlay/vcpkg workflow. The numbered patch logs show which applications were confirmed during the recorded build.
-3. Install/build only ffmpeg:x64-windows-static-md through that overlay. Do not substitute another triplet or FFmpeg version. Preserve generated config.h, ffbuild/config.mak, complete configure output, logs, and ABI data for comparison.
+3. Install/build only ffmpeg[dav1d]:x64-windows-static-md through that overlay (dav1d version and license: see the dav1d folder). Do not substitute another triplet or FFmpeg version. Preserve generated config.h, ffbuild/config.mak, complete configure output, logs, and ABI data for comparison.
 4. Rebuild the application from the matching RY MangaReader source tag and Cargo.lock, pointing its FFmpeg build/link configuration to the resulting libraries.
 5. Test the resulting executable and confirm its FFmpeg runtime version, static-library configuration, GPL/version3/nonfree flags, and runtime behavior.
 
@@ -205,6 +217,7 @@ The release publisher must replace this note with precise, verified commands and
         "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant(), $_.Substring($stage.Length + 1)
     })
     Write-Utf8Text -Path (Join-Path $stage "SHA256SUMS.txt") -Lines $inventoryLines
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {

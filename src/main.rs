@@ -7,13 +7,14 @@
 use eframe::egui;
 use ffmpeg_the_third as ffmpeg;
 use std::cmp::Ordering;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering as AtomicOrdering, Ordering::SeqCst,
+};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +29,9 @@ const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "rar", "cbr", "7z", "cb7"];
 const PDF_MAX_PAGES: usize = 20_000;
 /// 超過這個邊長的圖片會先縮小再上傳到 GPU（避免超出貼圖上限）
 const MAX_TEXTURE_SIDE: u32 = 4096;
+// 長條圖分塊顯示時，單頁最多保留的像素數（約 128 MiB 的 RGBA）；超過就等比縮小。
+// 單張貼圖仍不超過 MAX_TEXTURE_SIDE，這個上限只決定整頁總共保留多少解析度。
+const MAX_TILED_PIXELS: u64 = 32_000_000;
 /// 目前頁面前後各保留幾頁的貼圖快取
 const CACHE_RADIUS: usize = 3;
 /// 頁面貼圖的記憶體預算（位元組）。超過時從離目前頁面最遠的開始丟，避免一堆大圖 / 大型動畫把記憶體吃光
@@ -43,7 +47,8 @@ const THUMB_GEN_SIDE: u32 = 256;
 const THUMB_CACHE_MAX: usize = 300;
 /// 縮圖磁碟快取最多 3 GiB。
 const THUMB_DISK_CACHE_LIMIT: u64 = 3 * 1024 * 1024 * 1024;
-const THUMB_CACHE_MAGIC: &[u8; 8] = b"RYTHMB01";
+/// 02：像素改存「未預乘」的 RGBA（01 版存的是預乘值，讀回時會被重複預乘而變暗）
+const THUMB_CACHE_MAGIC: &[u8; 8] = b"RYTHMB02";
 const THUMB_CACHE_HEADER_BYTES: u64 = 16;
 const THUMB_CACHE_MAX_FILE_BYTES: u64 =
     THUMB_CACHE_HEADER_BYTES + (THUMB_GEN_SIDE as u64 * THUMB_GEN_SIDE as u64 * 4);
@@ -54,6 +59,7 @@ const PAGE_DECODE_WORKERS: usize = 2;
 const MAX_ENTRY_BYTES: u64 = 256 << 20; // 單一圖片檔（壓縮檔內解壓縮後）最多 256 MiB
 const MAX_EXTRACT_TOTAL: u64 = 4 << 30; // 一個 RAR / 7z 的總解壓資料量最多 4 GiB
 const MAX_EXTRACT_FILES: usize = 20_000; // 一個壓縮檔最多收幾張圖片
+const MAX_SKIPPED_TOTAL: u64 = 16 << 30; // 壓縮檔裡「不顯示的檔案」（影片、PDF 等）宣告大小合計最多 16 GiB
 const MAX_ARCHIVE_ENTRIES: usize = 50_000; // 避免異常中央目錄 / 項目數造成大量記憶體與掃描時間
 /// 限制 7z 標頭與字典的解碼記憶體；解壓資料仍另由單檔／總量上限限制。
 const MAX_7Z_MEMORY_KB: usize = 512 * 1024;
@@ -150,12 +156,112 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     (ab.len() - i).cmp(&(bb.len() - j))
 }
 
-/// ZIP 內的檔名：優先當 UTF-8，不行就當 Shift-JIS（日本漫畫常見）
-fn decode_name(raw: &[u8]) -> String {
+/// 依介面語言決定「舊式檔名編碼」的偏好順序：0＝Big5 優先，1＝GBK 優先，2＝Shift-JIS 優先。
+static NAME_ENCODING_HINT: AtomicU8 = AtomicU8::new(0);
+
+fn set_name_encoding_hint(language: Language) {
+    let hint = match language {
+        Language::TraditionalChinese | Language::English => 0,
+        Language::SimplifiedChinese => 1,
+        Language::Japanese => 2,
+    };
+    NAME_ENCODING_HINT.store(hint, AtomicOrdering::Relaxed);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LegacyEnc {
+    Big5,
+    Gbk,
+    ShiftJis,
+}
+
+impl LegacyEnc {
+    fn encoding(self) -> &'static encoding_rs::Encoding {
+        match self {
+            Self::Big5 => encoding_rs::BIG5,
+            Self::Gbk => encoding_rs::GBK,
+            Self::ShiftJis => encoding_rs::SHIFT_JIS,
+        }
+    }
+}
+
+/// 繁體／簡體常用字（用來判斷一段文字比較像哪一種中文；挑的是漫畫檔名常見的字）
+const COMMON_HANZI_TRAD: &str = "的一是不了人我在有他這中大來上國個到說們為子和你地出道也時年得就那要下以生會自著去之過家學對可她裡後小麼心多天而能好都然沒日於起還發成事只作當想看文無開手十用主行方又如前所本見經頭面公同三已老從動兩長知民樣現分將外但身些與高意進把法此實回二理美點月明其種聲全工己話兒者向情部正名際間因新卷集章篇漫畫記傳物語戰魔王勇異界轉園戀愛少女夢世紀神劍龍妖怪鬼姬獸機械銀河宇宙空歷史英雄常青春校料旅冒險爭平市幻惡使魂靈海風火雷光暗影星雲雨雪花草樹森林山川島城堡塔門窗鏡夜晝朝夕夏秋冬東西南北左右內始終最初編續完結特別番第數據圖片檔案資夾壓縮頁封目錄";
+const COMMON_HANZI_SIMP: &str = "的一是不了人我在有他这中大来上国个到说们为子和你地出道也时年得就那要下以生会自著去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理美点月明其种声全工己话儿者向情部正名际间因新卷集章篇漫画记传物语战魔王勇异界转园恋爱少女梦世纪神剑龙妖怪鬼姬兽机械银河宇宙空历史英雄常青春校料旅冒险争平市幻恶使魂灵海风火雷光暗影星云雨雪花草树森林山川岛城堡塔门窗镜夜昼朝夕夏秋冬东西南北左右内始终最初编续完结特别番第数据图片档案资夹压缩页封目录";
+
+/// 用某種編碼解出來的文字「看起來有多合理」：分數越高越像正確的編碼。
+fn legacy_name_score(enc: LegacyEnc, text: &str) -> i32 {
+    let mut score = 0;
+    for ch in text.chars() {
+        let code = ch as u32;
+        if (0x3040..=0x30FF).contains(&code) {
+            // 假名：解成 Shift-JIS 時是強烈的正面訊號；用中文編碼解出假名則多半是解錯了
+            score += if enc == LegacyEnc::ShiftJis { 3 } else { -3 };
+        } else if (0xFF61..=0xFF9F).contains(&code) {
+            // 半形片假名：中文字被錯當成 Shift-JIS 時最常見的亂碼
+            score -= 6;
+        } else if (0x0370..=0x04FF).contains(&code)
+            || (0x2500..=0x257F).contains(&code)
+            || (0x2460..=0x24FF).contains(&code)
+            || (0x0100..=0x02FF).contains(&code)
+            || (0x2190..=0x21FF).contains(&code)
+        {
+            // 希臘、西里爾、製表線、帶圈數字、帶音標的拉丁字母、箭頭：檔名裡很少見
+            score -= 3;
+        } else {
+            let common = match enc {
+                LegacyEnc::Big5 => COMMON_HANZI_TRAD.contains(ch),
+                LegacyEnc::Gbk => COMMON_HANZI_SIMP.contains(ch),
+                LegacyEnc::ShiftJis => {
+                    COMMON_HANZI_TRAD.contains(ch) || COMMON_HANZI_SIMP.contains(ch)
+                }
+            };
+            if common {
+                score += 2;
+            }
+        }
+    }
+    score
+}
+
+/// 判斷一組「不是 UTF-8」的舊式檔名最可能是用哪種編碼存的。
+/// 同一個壓縮檔裡的檔名通常是同一種編碼，所以整組一起判斷，比單一檔名準確。
+fn detect_legacy_name_encoding(raws: &[&[u8]]) -> LegacyEnc {
+    let order = match NAME_ENCODING_HINT.load(AtomicOrdering::Relaxed) {
+        1 => [LegacyEnc::Gbk, LegacyEnc::Big5, LegacyEnc::ShiftJis],
+        2 => [LegacyEnc::ShiftJis, LegacyEnc::Big5, LegacyEnc::Gbk],
+        _ => [LegacyEnc::Big5, LegacyEnc::Gbk, LegacyEnc::ShiftJis],
+    };
+    let mut best: Option<(i32, LegacyEnc)> = None;
+    for enc in order {
+        let mut total = 0;
+        let mut valid = true;
+        for raw in raws {
+            match enc
+                .encoding()
+                .decode_without_bom_handling_and_without_replacement(raw)
+            {
+                Some(text) => total += legacy_name_score(enc, &text),
+                None => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        // 分數相同時保留排在前面的（也就是符合介面語言偏好的）
+        if valid && best.is_none_or(|(score, _)| total > score) {
+            best = Some((total, enc));
+        }
+    }
+    best.map(|(_, enc)| enc).unwrap_or(order[0])
+}
+
+/// ZIP 內的檔名：是 UTF-8 就直接用，否則依偵測到的舊式編碼（Big5／GBK／Shift-JIS）解碼。
+fn decode_name_with(raw: &[u8], legacy: LegacyEnc) -> String {
     match std::str::from_utf8(raw) {
         Ok(s) => s.to_string(),
         Err(_) => {
-            let (text, _, _) = encoding_rs::SHIFT_JIS.decode(raw);
+            let (text, _, _) = legacy.encoding().decode(raw);
             text.into_owned()
         }
     }
@@ -180,32 +286,6 @@ fn read_file_limited(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 const MAX_PDF_BYTES: u64 = 512 << 20; // 單一 PDF 最多 512 MiB
-
-/// 不保留解壓內容，只有限額地消耗資料流，避免壓縮檔以非圖片檔案消耗無限 CPU。
-fn discard_stream_limited<R: Read + ?Sized>(
-    reader: &mut R,
-    total: &mut u64,
-    cancel: Option<&AtomicBool>,
-) -> Result<(), String> {
-    let mut buffer = [0u8; 64 * 1024];
-    let start_total = *total;
-    loop {
-        if cancel.is_some_and(|flag| flag.load(SeqCst)) {
-            return Err("已取消".to_string());
-        }
-        let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-        if read == 0 {
-            return Ok(());
-        }
-        *total = (*total)
-            .checked_add(read as u64)
-            .filter(|n| *n <= MAX_EXTRACT_TOTAL)
-            .ok_or_else(|| "壓縮檔解壓縮總量超過安全上限，已停止".to_string())?;
-        if *total - start_total > MAX_ENTRY_BYTES {
-            return Err("壓縮檔的單一項目超過安全上限，已停止".to_string());
-        }
-    }
-}
 
 /// 自動判斷格式（JPG / PNG / GIF / BMP / WebP）並解碼，同時限制圖片尺寸與記憶體用量
 fn decode_dynamic(bytes: &[u8]) -> Result<image::DynamicImage, String> {
@@ -235,14 +315,33 @@ fn safe_decode_page(bytes: &[u8]) -> Result<Vec<(egui::ColorImage, Duration)>, S
         .unwrap_or_else(|_| Err("圖片檔案損毀，解碼時發生錯誤".to_string()))
 }
 
+/// 解碼後的圖片要縮到多大。
+/// 一般圖片照舊縮到單張貼圖（長邊 ≤ MAX_TEXTURE_SIDE）。
+/// 長條圖（長寬比 ≥ 2，例如條漫）若也這樣縮，800×20000 會變成約 164×4096 而看不清楚，
+/// 所以改成只限制短邊與總像素，保留原解析度，上傳 GPU 時再切成多張貼圖（見 `tile_image`）。
+fn decoded_target_size(w: u32, h: u32) -> (u32, u32) {
+    let side = MAX_TEXTURE_SIDE;
+    if w <= side && h <= side {
+        return (w, h);
+    }
+    let (long, short) = (w.max(h) as f64, w.min(h).max(1) as f64);
+    let factor = if long / short >= 2.0 {
+        let pixels = w as f64 * h as f64;
+        (side as f64 / short)
+            .min((MAX_TILED_PIXELS as f64 / pixels).sqrt())
+            .min(1.0)
+    } else {
+        side as f64 / long
+    };
+    let scaled = |n: u32| ((n as f64 * factor).floor() as u32).clamp(1, n);
+    (scaled(w), scaled(h))
+}
+
 fn decode_image(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     let img = decode_dynamic(bytes)?;
-    let img = if img.width() > MAX_TEXTURE_SIDE || img.height() > MAX_TEXTURE_SIDE {
-        img.resize(
-            MAX_TEXTURE_SIDE,
-            MAX_TEXTURE_SIDE,
-            image::imageops::FilterType::Triangle,
-        )
+    let (tw, th) = decoded_target_size(img.width(), img.height());
+    let img = if (tw, th) != (img.width(), img.height()) {
+        img.resize_exact(tw, th, image::imageops::FilterType::Triangle)
     } else {
         img
     };
@@ -347,11 +446,10 @@ fn decode_webp_frames(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, Duration)>>
     for frame in decoder.into_frames().take(max_frames) {
         let frame = frame.ok()?;
         let (num, den) = frame.delay().numer_denom_ms();
-        let ms = if den == 0 || num == 0 {
-            100
-        } else {
-            (num / den).max(11)
-        };
+        let mut ms = if den == 0 || num == 0 { 100 } else { num / den };
+        if ms <= 10 {
+            ms = 100; // 和 GIF、瀏覽器一致：過短的停留時間當成 100ms
+        }
         let buffer = frame.into_buffer();
         let (fw, fh) = buffer.dimensions();
         if fw == 0 || fh == 0 || fw > MAX_TEXTURE_SIDE || fh > MAX_TEXTURE_SIDE {
@@ -373,9 +471,120 @@ fn decode_webp_frames(bytes: &[u8]) -> Option<Vec<(egui::ColorImage, Duration)>>
     (out.len() > 1).then_some(out)
 }
 
+/// 解碼後、還沒上傳 GPU 的一個畫格。GPU 貼圖單邊有上限，長條圖會切成多塊；
+/// 每塊記住它在整張圖裡的像素範圍，繪製時再拼回去。
+struct TiledImage {
+    size: [usize; 2],
+    tiles: Vec<(egui::ColorImage, egui::Rect)>,
+}
+
+fn tile_image(image: egui::ColorImage) -> TiledImage {
+    let [w, h] = image.size;
+    let side = MAX_TEXTURE_SIDE as usize;
+    let pixel_rect = |x: usize, y: usize, tw: usize, th: usize| {
+        egui::Rect::from_min_size(
+            egui::pos2(x as f32, y as f32),
+            egui::vec2(tw as f32, th as f32),
+        )
+    };
+    if w <= side && h <= side {
+        return TiledImage {
+            size: [w, h],
+            tiles: vec![(image, pixel_rect(0, 0, w, h))],
+        };
+    }
+    let mut tiles = Vec::new();
+    for y in (0..h).step_by(side) {
+        let th = side.min(h - y);
+        for x in (0..w).step_by(side) {
+            let tw = side.min(w - x);
+            let mut pixels = Vec::with_capacity(tw * th);
+            for row in y..y + th {
+                let start = row * w + x;
+                pixels.extend_from_slice(&image.pixels[start..start + tw]);
+            }
+            tiles.push((
+                egui::ColorImage {
+                    size: [tw, th],
+                    pixels,
+                },
+                pixel_rect(x, y, tw, th),
+            ));
+        }
+    }
+    TiledImage {
+        size: [w, h],
+        tiles,
+    }
+}
+
+/// 已上傳 GPU 的一個畫格：一張或多張貼圖，以及整張圖的像素大小
+#[derive(Clone)]
+struct PageTexture {
+    size: egui::Vec2,
+    /// 每張貼圖，以及它在整張圖裡的像素範圍
+    tiles: Vec<(egui::TextureHandle, egui::Rect)>,
+}
+
+impl PageTexture {
+    fn bytes(&self) -> usize {
+        self.tiles
+            .iter()
+            .map(|(texture, _)| {
+                let size = texture.size();
+                size[0] * size[1] * 4
+            })
+            .sum()
+    }
+}
+
+/// 把整張頁面中 `region`（像素座標）這一塊畫到螢幕上的 `dest`；跨越多張貼圖時逐張畫。
+/// 相鄰貼圖的接縫由同一個整數像素座標換算而來，所以不會出現縫隙。
+fn paint_texture_region(
+    painter: &egui::Painter,
+    texture: &PageTexture,
+    region: egui::Rect,
+    dest: egui::Rect,
+) {
+    if region.width() <= 0.0 || region.height() <= 0.0 {
+        return;
+    }
+    let to_dest = |p: egui::Pos2| {
+        egui::pos2(
+            dest.left() + (p.x - region.left()) / region.width() * dest.width(),
+            dest.top() + (p.y - region.top()) / region.height() * dest.height(),
+        )
+    };
+    for (handle, tile) in &texture.tiles {
+        if !tile.intersects(region) {
+            continue;
+        }
+        let part = tile.intersect(region);
+        if part.width() <= 0.0 || part.height() <= 0.0 {
+            continue;
+        }
+        let uv = egui::Rect::from_min_max(
+            egui::pos2(
+                (part.left() - tile.left()) / tile.width(),
+                (part.top() - tile.top()) / tile.height(),
+            ),
+            egui::pos2(
+                (part.right() - tile.left()) / tile.width(),
+                (part.bottom() - tile.top()) / tile.height(),
+            ),
+        );
+        painter.image(
+            handle.id(),
+            egui::Rect::from_min_max(to_dest(part.min), to_dest(part.max)),
+            uv,
+            egui::Color32::WHITE,
+        );
+    }
+}
+
 /// 一頁的內容：一般圖片只有 1 個畫格，GIF 動畫有多個
 struct PageImage {
-    frames: Vec<(egui::TextureHandle, Duration)>,
+    frames: Vec<(PageTexture, Duration)>,
     duration: Duration,
     /// 所有畫格的貼圖約佔多少記憶體（寬 × 高 × 4）
     bytes: usize,
@@ -387,7 +596,7 @@ impl PageImage {
         &self,
         elapsed: Duration,
         loop_animation: bool,
-    ) -> (&egui::TextureHandle, Option<Duration>) {
+    ) -> (&PageTexture, Option<Duration>) {
         if self.frames.len() <= 1 {
             return (&self.frames[0].0, None);
         }
@@ -445,7 +654,7 @@ struct PageJob {
 struct PageResult {
     gen: u64,
     index: usize,
-    frames: Result<Vec<(egui::ColorImage, Duration)>, String>,
+    frames: Result<Vec<(TiledImage, Duration)>, String>,
 }
 
 /// 從 ZIP 讀出一個檔案，同時限制實際讀取量
@@ -465,13 +674,61 @@ fn read_zip_file(archive: &mut zip::ZipArchive<File>, idx: usize) -> Result<Vec<
 }
 
 /// 背景執行緒用：每次自己開一個 ZIP 把手（不和畫面共用，也不長期占著檔案，關書後不會鎖住壓縮檔）
+struct ZipReaderCache {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    archive: zip::ZipArchive<File>,
+}
+
+thread_local! {
+    /// 每個背景執行緒各自記住最近開過的一個 ZIP。
+    /// ZIP 開啟時要解析整個中央目錄，項目上萬個時每讀一頁都重做會很慢。
+    static ZIP_READER_CACHE: std::cell::RefCell<Option<ZipReaderCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 讀取 ZIP 內的某一項；同一個 ZIP 連續讀取時沿用已開啟的檔案。
+/// 檔案大小或修改時間變了就重新開啟，讀取出錯時也丟掉快取，避免沿用壞掉的狀態。
+fn with_cached_zip<T>(
+    path: &Path,
+    read: impl FnOnce(&mut zip::ZipArchive<File>) -> Result<T, String>,
+) -> Result<T, String> {
+    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let len = metadata.len();
+    let modified = metadata.modified().ok();
+    ZIP_READER_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let reusable = matches!(
+            &*slot,
+            Some(cached) if cached.path == path && cached.len == len && cached.modified == modified
+        );
+        if !reusable {
+            let file = File::open(path).map_err(|e| e.to_string())?;
+            let archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+            *slot = Some(ZipReaderCache {
+                path: path.to_path_buf(),
+                len,
+                modified,
+                archive,
+            });
+        }
+        let Some(cached) = slot.as_mut() else {
+            return Err("內部錯誤：ZIP 快取不存在".to_string());
+        };
+        let result = read(&mut cached.archive);
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    })
+}
+
 fn load_page_bytes(source: PageSource) -> Result<Vec<u8>, String> {
     match source {
         PageSource::File(path) => read_file_limited(&path),
         PageSource::ZipEntry { path, index } => {
-            let file = File::open(&path).map_err(|e| e.to_string())?;
-            let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-            read_zip_file(&mut archive, index)
+            with_cached_zip(&path, |archive| read_zip_file(archive, index))
         }
         PageSource::PdfPage { .. } => Err("內部錯誤：PDF 頁面需直接繪製".to_string()),
     }
@@ -508,7 +765,17 @@ fn render_pdf_page(
     ))
 }
 
-fn load_page_frames(source: PageSource) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+fn load_page_frames(source: PageSource) -> Result<Vec<(TiledImage, Duration)>, String> {
+    // 切塊也在背景執行緒做，畫面執行緒只負責上傳貼圖
+    load_page_images(source).map(|frames| {
+        frames
+            .into_iter()
+            .map(|(image, delay)| (tile_image(image), delay))
+            .collect()
+    })
+}
+
+fn load_page_images(source: PageSource) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
     match source {
         PageSource::PdfPage { pdf, index } => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -555,7 +822,14 @@ fn spawn_page_workers(
             if job.index.abs_diff(view_page.load(SeqCst)) > CACHE_RADIUS + 2 {
                 continue; // 使用者已經翻得很遠，這頁不用解了
             }
-            let frames = load_page_frames(job.source);
+            // 讀檔 / 開 ZIP / 解碼任何一步 panic，都只讓這一頁失敗；
+            // 否則 worker 會直接結束，且只有 PAGE_DECODE_WORKERS 個，死光後所有頁面會永遠停在「載入中」
+            let source = job.source;
+            let frames =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_page_frames(source)))
+                    .unwrap_or_else(
+                        |_| Err("讀取頁面時發生內部錯誤（檔案可能已損毀）".to_string()),
+                    );
             let sent = res_tx.send(PageResult {
                 gen: job.gen,
                 index: job.index,
@@ -675,6 +949,8 @@ enum EntryKind {
 struct FileEntry {
     path: PathBuf,
     name: String,
+    /// 小寫檔名（搜尋比對用，掃描時算一次就好）
+    name_lower: String,
     ext: String,
     modified: SystemTime,
     size: u64,
@@ -696,13 +972,29 @@ struct SortSpec {
 }
 
 /// 掃描資料夾：收支援的圖片、壓縮檔，以及子資料夾
+/// 這個目錄項目是不是資料夾（符號連結與 junction 會跟隨到目標再判斷）
+fn entry_is_dir(e: &std::fs::DirEntry) -> bool {
+    match e.file_type() {
+        Ok(kind) if kind.is_dir() => true,
+        Ok(kind) if kind.is_symlink() => e.path().is_dir(),
+        _ => false,
+    }
+}
+
 fn scan_dir(dir: &Path) -> Vec<FileEntry> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for e in rd.flatten() {
-        let Ok(meta) = e.metadata() else { continue };
+        let Ok(mut meta) = e.metadata() else { continue };
+        // 符號連結與 junction：`DirEntry::metadata` 不會跟隨連結，要另外查連結指向的目標
+        if meta.file_type().is_symlink() {
+            match std::fs::metadata(e.path()) {
+                Ok(target) => meta = target,
+                Err(_) => continue, // 失效的連結
+            }
+        }
         let is_dir = meta.is_dir();
         if is_dir && is_hidden(&e) {
             continue;
@@ -735,6 +1027,7 @@ fn scan_dir(dir: &Path) -> Vec<FileEntry> {
         };
         out.push(FileEntry {
             path: e.path(),
+            name_lower: name.to_lowercase(),
             name,
             ext,
             modified: meta.modified().unwrap_or(UNIX_EPOCH),
@@ -881,6 +1174,8 @@ enum LoadMsg {
 }
 
 const PDF_CACHE_CAPACITY: usize = 3;
+/// 快取中 PDF 檔案大小合計上限（每份 PDF 整個讀進記憶體，3 份 512 MiB 的 PDF 會吃掉 1.5 GB）
+const PDF_CACHE_MAX_BYTES: u64 = 768 << 20;
 
 macro_rules! pdf_debug {
     ($($arg:tt)*) => {{
@@ -972,11 +1267,17 @@ impl PdfParseCache {
             pdf,
             page_count,
         });
-        let evicted = if entries.len() > PDF_CACHE_CAPACITY {
-            entries.pop_front().map(|entry| entry.key.path)
-        } else {
-            None
-        };
+        // 數量或總大小超過上限就淘汰最舊的，但至少保留剛放進去的這一份
+        let mut evicted = None;
+        while entries.len() > 1
+            && (entries.len() > PDF_CACHE_CAPACITY
+                || entries
+                    .iter()
+                    .fold(0_u64, |sum, entry| sum.saturating_add(entry.key.size))
+                    > PDF_CACHE_MAX_BYTES)
+        {
+            evicted = entries.pop_front().map(|entry| entry.key.path);
+        }
         let count = entries.len();
         pdf_debug!("PDF_CACHE_INSERT file={} entries={}", file, count);
         #[cfg(debug_assertions)]
@@ -1307,19 +1608,6 @@ impl<'a> Extractor<'a> {
         self.cancel.map(|c| c.load(SeqCst)).unwrap_or(false)
     }
 
-    fn account_discarded(&mut self, bytes: u64) -> Result<(), String> {
-        self.total_bytes = self
-            .total_bytes
-            .checked_add(bytes)
-            .filter(|n| *n <= MAX_EXTRACT_TOTAL)
-            .ok_or_else(|| "壓縮檔解壓縮總量超過安全上限，已停止".to_string())?;
-        Ok(())
-    }
-
-    fn discard<R: Read + ?Sized>(&mut self, reader: &mut R) -> Result<(), String> {
-        discard_stream_limited(reader, &mut self.total_bytes, self.cancel)
-    }
-
     fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
         if self.cancelled() {
             return Err("已取消".to_string());
@@ -1398,36 +1686,46 @@ fn extract_archive(
     match kind {
         ArcKind::SevenZ => {
             let mut reader = open_7z(path)?;
+            // 非固態壓縮：每個檔案各自一個區塊，不顯示的檔案（影片、PDF 等）可以整個區塊略過，
+            // 完全不需要解壓縮；固態壓縮則只能讓套件讀過去（只花 CPU，不佔記憶體與磁碟）。
+            let solid = reader.archive().is_solid;
             let mut failure: Option<String> = None;
             let mut entry_count = 0usize;
+            let mut skipped_total = 0u64;
             reader
-                .for_each_entries(|entry, r| {
+                .for_each_entries_with_decision(|entry, r| {
                     entry_count += 1;
                     if entry_count > MAX_ARCHIVE_ENTRIES {
                         failure = Some("壓縮檔項目數超過安全上限，已停止".to_string());
-                        return Ok(false);
+                        return Ok(sevenz_rust2::EntryDecision::Stop);
                     }
                     if ex.cancelled() {
                         failure = Some("已取消".to_string());
-                        return Ok(false);
+                        return Ok(sevenz_rust2::EntryDecision::Stop);
                     }
                     if entry.is_directory() {
-                        return Ok(true);
+                        return Ok(sevenz_rust2::EntryDecision::Continue);
                     }
                     if !is_image_name(entry.name()) {
-                        if let Err(e) = ex.discard(r) {
-                            failure = Some(e);
-                            return Ok(false);
+                        // 不顯示的檔案：不論多大都直接略過，只累計宣告大小做總量保護
+                        skipped_total = skipped_total.saturating_add(entry.size());
+                        if skipped_total > MAX_SKIPPED_TOTAL {
+                            failure = Some("壓縮檔裡不顯示的檔案總量太大，已停止".to_string());
+                            return Ok(sevenz_rust2::EntryDecision::Stop);
                         }
-                        return Ok(true);
+                        return Ok(if solid {
+                            sevenz_rust2::EntryDecision::Continue
+                        } else {
+                            sevenz_rust2::EntryDecision::SkipBlock
+                        });
                     }
                     let mut buf = Vec::new();
                     r.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut buf)?;
                     if let Err(e) = ex.add(entry.name(), &buf) {
                         failure = Some(e);
-                        return Ok(false);
+                        return Ok(sevenz_rust2::EntryDecision::Stop);
                     }
-                    Ok(true)
+                    Ok(sevenz_rust2::EntryDecision::Continue)
                 })
                 .map_err(|e| format!("解壓縮 7z 失敗：{e}"))?;
             if let Some(e) = failure {
@@ -1439,6 +1737,7 @@ fn extract_archive(
                 .open_for_processing()
                 .map_err(|e| format!("無法讀取 RAR：{e}"))?;
             let mut entry_count = 0usize;
+            let mut skipped_total = 0u64;
             loop {
                 if ex.cancelled() {
                     return Err("已取消".to_string());
@@ -1465,10 +1764,15 @@ fn extract_archive(
                     rest
                 } else {
                     if is_file {
-                        if unpacked_size > MAX_ENTRY_BYTES {
+                        if is_image_name(&name) {
+                            // 圖片但單張超過上限：維持原本的保護，整本停止
                             return Err("壓縮檔的單一項目超過安全上限，已停止".to_string());
                         }
-                        ex.account_discarded(unpacked_size)?;
+                        // 不顯示的檔案（影片、PDF 等）：不論多大都略過，只累計宣告大小做總量保護
+                        skipped_total = skipped_total.saturating_add(unpacked_size);
+                        if skipped_total > MAX_SKIPPED_TOTAL {
+                            return Err("壓縮檔裡不顯示的檔案總量太大，已停止".to_string());
+                        }
                     }
                     header.skip().map_err(|e| format!("讀取 RAR 失敗：{e}"))?
                 };
@@ -1526,6 +1830,7 @@ impl Book {
                 }
                 let mut entries: Vec<(usize, String)> = Vec::new();
                 let mut skipped_entries = 0;
+                let mut raw_names: Vec<(usize, Vec<u8>)> = Vec::new();
                 let has_duplicate_names = archive.has_duplicate_names();
                 for i in 0..archive.len() {
                     // 逐項檢查標頭；單一項目損毀時略過它，繼續讀取其他項目。
@@ -1549,12 +1854,26 @@ impl Book {
                     if f.is_dir() {
                         continue;
                     }
-                    let name = decode_name(f.name_raw());
+                    raw_names.push((i, f.name_raw().to_vec()));
+                }
+                // 同一個壓縮檔的舊式檔名通常用同一種編碼，整包一起判斷
+                let legacy_raws: Vec<&[u8]> = raw_names
+                    .iter()
+                    .filter(|(_, raw)| std::str::from_utf8(raw).is_err())
+                    .map(|(_, raw)| raw.as_slice())
+                    .collect();
+                let legacy = if legacy_raws.is_empty() {
+                    LegacyEnc::Big5
+                } else {
+                    detect_legacy_name_encoding(&legacy_raws)
+                };
+                for (i, raw) in &raw_names {
+                    let name = decode_name_with(raw, legacy);
                     if is_image_name(&name) && !name.contains("__MACOSX") {
                         if entries.len() >= MAX_EXTRACT_FILES {
                             return Err("壓縮檔圖片數量超過安全上限，已停止".to_string());
                         }
-                        entries.push((i, name));
+                        entries.push((*i, name));
                     }
                 }
                 if entries.is_empty() {
@@ -1748,12 +2067,37 @@ enum Thumb {
     Failed,
 }
 
+/// 固定演算法（FNV-1a 64 位元）的雜湊，用來算縮圖快取檔名。
+/// 標準函式庫的 `DefaultHasher` 不保證跨 Rust 版本結果相同，升級工具鏈後整個快取會失效。
+struct StableHasher(u64);
+
+impl StableHasher {
+    fn new() -> Self {
+        StableHasher(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for StableHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
 /// 縮圖磁碟快取：每筆只存 256px RGBA 縮圖，採來源路徑、大小和修改時間判定是否過期。
 #[derive(Clone)]
 struct ThumbnailDiskCache {
     directory: PathBuf,
     lock: Arc<Mutex<()>>,
     generation: Arc<AtomicU64>,
+    /// 目前快取資料夾的總大小（位元組）。`u64::MAX` 表示還不知道，下次存檔時掃描一次目錄來取得。
+    tracked_bytes: Arc<AtomicU64>,
 }
 
 impl ThumbnailDiskCache {
@@ -1778,6 +2122,7 @@ impl ThumbnailDiskCache {
             directory: base.join("RY_MangaReader").join("thumbnail_cache"),
             lock: Arc::new(Mutex::new(())),
             generation: Arc::new(AtomicU64::new(0)),
+            tracked_bytes: Arc::new(AtomicU64::new(u64::MAX)),
         }
     }
 
@@ -1800,13 +2145,13 @@ impl ThumbnailDiskCache {
         let source = Self::source_key_path(path)?;
         let metadata = std::fs::metadata(&source).ok()?;
         let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        let mut hasher = DefaultHasher::new();
-        source.hash(&mut hasher);
-        metadata.len().hash(&mut hasher);
-        modified.as_secs().hash(&mut hasher);
-        modified.subsec_nanos().hash(&mut hasher);
-        THUMB_GEN_SIDE.hash(&mut hasher);
-        THUMB_CACHE_MAGIC.hash(&mut hasher);
+        let mut hasher = StableHasher::new();
+        hasher.write(source.to_string_lossy().as_bytes());
+        hasher.write(&metadata.len().to_le_bytes());
+        hasher.write(&modified.as_secs().to_le_bytes());
+        hasher.write(&modified.subsec_nanos().to_le_bytes());
+        hasher.write(&THUMB_GEN_SIDE.to_le_bytes());
+        hasher.write(THUMB_CACHE_MAGIC);
         Some(self.directory.join(format!("{:016x}.bin", hasher.finish())))
     }
 
@@ -1814,7 +2159,10 @@ impl ThumbnailDiskCache {
         let _guard = self.lock();
         let file = self.cache_file(path)?;
         match read_thumbnail_cache(&file) {
-            Some(image) => Some(image),
+            Some(image) => {
+                touch_thumbnail_cache(&file, SystemTime::now());
+                Some(image)
+            }
             None => {
                 // 損壞或格式不符的快取刪除後照常重建，不影響來源檔案。
                 let _ = std::fs::remove_file(file);
@@ -1843,7 +2191,8 @@ impl ThumbnailDiskCache {
         bytes.extend_from_slice(&(image.size[0] as u32).to_le_bytes());
         bytes.extend_from_slice(&(image.size[1] as u32).to_le_bytes());
         for pixel in &image.pixels {
-            bytes.extend_from_slice(&pixel.to_array());
+            // ColorImage 內部是預乘 alpha；讀回時會用 from_rgba_unmultiplied，所以這裡要存未預乘值
+            bytes.extend_from_slice(&pixel.to_srgba_unmultiplied());
         }
         if bytes.len() as u64 > THUMB_CACHE_MAX_FILE_BYTES
             || bytes.len() as u64 > THUMB_DISK_CACHE_LIMIT
@@ -1857,8 +2206,15 @@ impl ThumbnailDiskCache {
         {
             return;
         }
-        if !make_room_for_thumbnail(&self.directory, &target, bytes.len() as u64) {
-            return;
+        let new_size = bytes.len() as u64;
+        let mut tracked = self.tracked_bytes.load(SeqCst);
+        if tracked == u64::MAX || tracked.saturating_add(new_size) > THUMB_DISK_CACHE_LIMIT {
+            // 只有第一次（還不知道總量）或快取快滿了才掃描目錄；平常存一張縮圖不再碰整個目錄
+            let mut total = 0_u64;
+            if !make_room_for_thumbnail(&self.directory, &target, new_size, &mut total) {
+                return;
+            }
+            tracked = total;
         }
         // Persist atomically so interruption cannot leave a partially written valid cache file.
         let Ok(mut temp) = tempfile::NamedTempFile::new_in(&self.directory) else {
@@ -1867,12 +2223,16 @@ impl ThumbnailDiskCache {
         if temp.write_all(&bytes).is_err() {
             return;
         }
-        let _ = temp.persist(target);
+        if temp.persist(&target).is_ok() {
+            self.tracked_bytes
+                .store(tracked.saturating_add(new_size), SeqCst);
+        }
     }
 
     fn clear(&self) -> Result<usize, String> {
         let _guard = self.lock();
         self.generation.fetch_add(1, SeqCst);
+        self.tracked_bytes.store(u64::MAX, SeqCst);
         let entries = match std::fs::read_dir(&self.directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -1943,7 +2303,52 @@ fn read_thumbnail_cache(path: &Path) -> Option<egui::ColorImage> {
     ))
 }
 
-fn make_room_for_thumbnail(directory: &Path, target: &Path, new_size: u64) -> bool {
+/// 縮圖快取被讀到時更新修改時間，讓 `make_room_for_thumbnail`「依修改時間由舊到新刪除」
+/// 變成真正的「最久沒用的先刪」（LRU）。一小時內已更新過就不再寫，避免捲動縮圖時大量寫入磁碟。
+const THUMB_TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
+
+fn touch_thumbnail_cache(path: &Path, now: SystemTime) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    let recently_touched = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age < THUMB_TOUCH_INTERVAL);
+    if recently_touched {
+        return;
+    }
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(now);
+    }
+}
+
+/// 掃描快取資料夾；必要時由舊到新刪檔，直到放得下 `new_size`。
+/// `total_out` 會寫入處理後（不含 `target`）快取資料夾剩下的總大小。
+fn make_room_for_thumbnail(
+    directory: &Path,
+    target: &Path,
+    new_size: u64,
+    total_out: &mut u64,
+) -> bool {
+    make_room_with_limit(
+        directory,
+        target,
+        new_size,
+        THUMB_DISK_CACHE_LIMIT,
+        total_out,
+    )
+}
+
+/// `make_room_for_thumbnail` 的本體；上限另外傳入，測試時才能用很小的上限驗證淘汰順序。
+fn make_room_with_limit(
+    directory: &Path,
+    target: &Path,
+    new_size: u64,
+    limit: u64,
+    total_out: &mut u64,
+) -> bool {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return false;
     };
@@ -1967,14 +2372,16 @@ fn make_room_for_thumbnail(directory: &Path, target: &Path, new_size: u64) -> bo
             metadata.len(),
         ));
     }
-    if total.saturating_add(new_size) <= THUMB_DISK_CACHE_LIMIT {
+    *total_out = total;
+    if total.saturating_add(new_size) <= limit {
         return true;
     }
     files.sort_by_key(|(modified, _, _)| *modified);
     for (_, path, size) in files {
         if std::fs::remove_file(path).is_ok() {
             total = total.saturating_sub(size);
-            if total.saturating_add(new_size) <= THUMB_DISK_CACHE_LIMIT {
+            *total_out = total;
+            if total.saturating_add(new_size) <= limit {
                 return true;
             }
         }
@@ -1982,40 +2389,72 @@ fn make_room_for_thumbnail(directory: &Path, target: &Path, new_size: u64) -> bo
     false
 }
 
-/// RAR / 7z：只讀出壓縮檔裡「第一張」圖片（照壓縮檔內的順序），讀到就停，不需要整包解壓縮
+/// RAR / 7z：只讀出壓縮檔裡「閱讀時的第一頁」圖片（和開書時相同的自然排序），不需要整包解壓縮。
+/// 先只讀項目清單找出第一張圖片的名稱，再只取出那一張；不顯示的大型檔案（影片等）不會造成失敗。
 fn archive_first_image(path: &Path, kind: ArcKind) -> Option<Vec<u8>> {
     match kind {
         ArcKind::SevenZ => {
             let mut reader = open_7z(path).ok()?;
+            let target = {
+                let archive = reader.archive();
+                if archive.files.len() > MAX_ARCHIVE_ENTRIES {
+                    return None;
+                }
+                archive
+                    .files
+                    .iter()
+                    .filter(|e| !e.is_directory() && is_image_name(e.name()))
+                    .map(|e| e.name().to_string())
+                    .min_by(|a, b| natural_cmp(a, b))?
+            };
+            let solid = reader.archive().is_solid;
             let mut found: Option<Vec<u8>> = None;
-            let mut unpacked_total = 0_u64;
-            let mut entry_count = 0usize;
-            let _ = reader.for_each_entries(|entry, r| {
-                entry_count += 1;
-                if entry_count > MAX_ARCHIVE_ENTRIES {
-                    return Ok(false);
-                }
+            let mut scanned = 0_u64;
+            let _ = reader.for_each_entries_with_decision(|entry, r| {
                 if entry.is_directory() {
-                    return Ok(true);
+                    return Ok(sevenz_rust2::EntryDecision::Continue);
                 }
-                if !is_image_name(entry.name()) {
-                    if discard_stream_limited(r, &mut unpacked_total, None).is_err() {
-                        return Ok(false);
+                if entry.name() != target {
+                    // 不是封面：非固態壓縮整個區塊略過；固態壓縮只能讀過去，所以限制總量
+                    scanned = scanned.saturating_add(entry.size());
+                    if scanned > MAX_EXTRACT_TOTAL {
+                        return Ok(sevenz_rust2::EntryDecision::Stop);
                     }
-                    return Ok(true);
+                    return Ok(if solid {
+                        sevenz_rust2::EntryDecision::Continue
+                    } else {
+                        sevenz_rust2::EntryDecision::SkipBlock
+                    });
                 }
                 let mut buf = Vec::new();
                 r.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut buf)?;
                 if buf.len() as u64 <= MAX_ENTRY_BYTES {
                     found = Some(buf);
                 }
-                Ok(false) // 找到了（或太大而放棄），停止
+                Ok(sevenz_rust2::EntryDecision::Stop)
             });
             found
         }
         ArcKind::Rar => {
+            // 先用「列表模式」只讀標頭（不解壓縮），找出閱讀時的第一張圖片
+            let target = {
+                let listing = unrar::Archive::new(path).open_for_listing().ok()?;
+                let mut names: Vec<String> = Vec::new();
+                for (index, header) in listing.enumerate() {
+                    if index >= MAX_ARCHIVE_ENTRIES {
+                        return None;
+                    }
+                    let header = header.ok()?;
+                    if header.is_file() {
+                        let name = header.filename.to_string_lossy().to_string();
+                        if is_image_name(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+                names.into_iter().min_by(|a, b| natural_cmp(a, b))?
+            };
             let mut archive = unrar::Archive::new(path).open_for_processing().ok()?;
-            let mut unpacked_total = 0_u64;
             let mut entry_count = 0usize;
             loop {
                 let header = archive.read_header().ok()??;
@@ -2024,23 +2463,13 @@ fn archive_first_image(path: &Path, kind: ArcKind) -> Option<Vec<u8>> {
                     return None;
                 }
                 let name = header.entry().filename.to_string_lossy().to_string();
-                let is_file = header.entry().is_file();
                 let unpacked_size = header.entry().unpacked_size;
-                if header.entry().is_file()
-                    && is_image_name(&name)
-                    && unpacked_size <= MAX_ENTRY_BYTES
-                {
-                    let (data, _rest) = header.read().ok()?;
-                    return Some(data);
-                }
-                if is_file {
+                if header.entry().is_file() && name == target {
                     if unpacked_size > MAX_ENTRY_BYTES {
                         return None;
                     }
-                    unpacked_total = unpacked_total.checked_add(unpacked_size)?;
-                    if unpacked_total > MAX_EXTRACT_TOTAL {
-                        return None;
-                    }
+                    let (data, _rest) = header.read().ok()?;
+                    return Some(data);
                 }
                 archive = header.skip().ok()?;
             }
@@ -2060,7 +2489,16 @@ fn make_thumb(path: &Path) -> Option<egui::ColorImage> {
         return make_video_thumb(path);
     }
     if ext == "pdf" {
-        let bytes = read_file_limited(path).ok()?;
+        // 和開啟 PDF 用同一個上限；超過一般上限的大檔一次只處理一個，
+        // 避免兩個縮圖執行緒同時把兩份數百 MB 的 PDF 讀進記憶體
+        static LARGE_PDF_THUMB: Mutex<()> = Mutex::new(());
+        let large = std::fs::metadata(path).ok()?.len() > MAX_ENTRY_BYTES;
+        let _large_guard = large.then(|| {
+            LARGE_PDF_THUMB
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        });
+        let bytes = read_file_limited_to(path, MAX_PDF_BYTES).ok()?;
         let pdf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             hayro::hayro_syntax::Pdf::new(bytes)
         }))
@@ -2118,6 +2556,13 @@ fn make_video_thumb(path: &Path) -> Option<egui::ColorImage> {
     let stream = input.streams().best(ffmpeg::media::Type::Video)?;
     let stream_index = stream.index();
     let params = stream.parameters();
+    // 沒有 AV1 軟體解碼器時（內建的 AV1 解碼器只支援硬體加速），不要嘗試解碼，直接當作沒有縮圖
+    if params.id() == ffmpeg::codec::Id::AV1
+        && ffmpeg::decoder::find_by_name("libdav1d").is_none()
+        && ffmpeg::decoder::find_by_name("libaom-av1").is_none()
+    {
+        return None;
+    }
     let decoder = ffmpeg::codec::context::Context::from_parameters(params)
         .ok()?
         .decoder()
@@ -2224,6 +2669,8 @@ struct TreeNode {
     name: String,
     path: PathBuf,
     children: Option<Vec<TreeNode>>,
+    /// 子資料夾在背景讀取中（網路磁碟等讀很久的情況）
+    loading: Option<Receiver<Vec<TreeNode>>>,
 }
 
 impl TreeNode {
@@ -2232,6 +2679,57 @@ impl TreeNode {
             name,
             path,
             children: None,
+            loading: None,
+        }
+    }
+
+    /// 展開時讀取子資料夾。和瀏覽資料夾一樣：先在背景讀，短時間內讀完就直接用，
+    /// 讀不完就先顯示讀取中，之後每一幀檢查一次，展開慢速磁碟時畫面不會凍結。
+    fn ensure_children(&mut self, ctx: &egui::Context) {
+        if self.children.is_some() {
+            return;
+        }
+        if self.loading.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let path = self.path.clone();
+            let ctx = ctx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("tree-scan".to_string())
+                .spawn(move || {
+                    let children =
+                        std::panic::catch_unwind(|| load_subdirs(&path)).unwrap_or_default();
+                    if tx.send(children).is_ok() {
+                        ctx.request_repaint();
+                    }
+                });
+            if spawned.is_err() {
+                self.children = Some(load_subdirs(&self.path));
+                return;
+            }
+            match rx.recv_timeout(BROWSE_SCAN_SYNC_WAIT) {
+                Ok(children) => {
+                    self.children = Some(children);
+                    return;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => self.loading = Some(rx),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.children = Some(Vec::new());
+                    return;
+                }
+            }
+        }
+        if let Some(rx) = self.loading.as_ref() {
+            match rx.try_recv() {
+                Ok(children) => {
+                    self.children = Some(children);
+                    self.loading = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.children = Some(Vec::new());
+                    self.loading = None;
+                }
+            }
         }
     }
 }
@@ -2254,7 +2752,7 @@ fn load_subdirs(dir: &Path) -> Vec<TreeNode> {
     let mut v: Vec<TreeNode> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !is_hidden(e))
+                .filter(|e| entry_is_dir(e) && !is_hidden(e))
                 .map(|e| TreeNode::new(e.file_name().to_string_lossy().to_string(), e.path()))
                 .collect()
         })
@@ -2263,7 +2761,168 @@ fn load_subdirs(dir: &Path) -> Vec<TreeNode> {
     v
 }
 
-fn tree_roots() -> Vec<TreeNode> {
+/// 樹狀清單的前幾個項目：使用者資料夾與常用資料夾（都在本機，很快）
+/// 把檔案或資料夾移到 Windows 資源回收桶（不是永久刪除）。
+#[cfg(windows)]
+fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
+    };
+    // SHFileOperationW 要求完整路徑
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    // 路徑超過 MAX_PATH（260 字元）時資源回收桶無法處理，系統會改成永久刪除，所以先擋下來
+    if wide.len() >= 260 {
+        return Err("路徑過長，無法移到資源回收桶".to_string());
+    }
+    // 路徑清單必須以「兩個 NUL」結尾
+    wide.push(0);
+    wide.push(0);
+    // ALLOWUNDO＝移到資源回收桶；WANTNUKEWARNING＝如果這個檔案放不進資源回收桶
+    // （例如太大、或在沒有資源回收桶的網路磁碟），要先警告，不能默默永久刪除
+    let mut operation = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: wide.as_ptr(),
+        fFlags: (FOF_ALLOWUNDO
+            | FOF_NOCONFIRMATION
+            | FOF_NOERRORUI
+            | FOF_SILENT
+            | FOF_WANTNUKEWARNING) as u16,
+        ..Default::default()
+    };
+    // SAFETY: `wide` 活到呼叫結束且以兩個 NUL 結尾；`operation` 是完整初始化的結構。
+    let code = unsafe { SHFileOperationW(&mut operation) };
+    if code != 0 {
+        return Err(format!("0x{code:X}"));
+    }
+    if operation.fAnyOperationsAborted != 0 {
+        return Err("已取消".to_string());
+    }
+    Ok(())
+}
+
+/// macOS：把檔案移到垃圾桶。用系統的 NSFileManager，不需要 Finder 的「自動化」權限。
+#[cfg(target_os = "macos")]
+fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut context = trash::TrashContext::default();
+    context.set_delete_method(DeleteMethod::NsFileManager);
+    context.delete(path).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn move_to_recycle_bin(_path: &Path) -> Result<(), String> {
+    Err("目前只有 Windows 與 macOS 版支援移到資源回收桶".to_string())
+}
+
+/// 刪除成功的提示訊息前綴（Windows 叫「資源回收桶」，macOS 叫「垃圾桶」）
+const MOVED_TO_BIN_PREFIX: &str = if cfg!(target_os = "macos") {
+    "已移到垃圾桶："
+} else {
+    "已移到資源回收桶："
+};
+
+/// 貼上時選一個不會蓋掉現有檔案的目標路徑：同名就變成「名稱 (2).副檔名」。
+fn unique_destination(dir: &Path, name: &std::ffi::OsStr, is_dir: bool) -> PathBuf {
+    let candidate = dir.join(name);
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        return candidate;
+    }
+    let (stem, ext) = if is_dir {
+        (name.to_string_lossy().to_string(), String::new())
+    } else {
+        let path = Path::new(name);
+        (
+            path.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            path.extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default(),
+        )
+    };
+    for n in 2..10_000 {
+        let candidate = dir.join(format!("{stem} ({n}){ext}"));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!("{stem} ({stamp}){ext}"))
+}
+
+/// 複製檔案或整個資料夾（資料夾內的捷徑／符號連結會略過，避免繞圈子）。
+fn copy_path_recursive(source: &Path, destination: &Path, depth: usize) -> Result<(), String> {
+    if depth > 64 {
+        return Err("資料夾層數太深".to_string());
+    }
+    let metadata = std::fs::metadata(source).map_err(|e| e.to_string())?;
+    if metadata.is_dir() {
+        std::fs::create_dir(destination).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_symlink() {
+                continue;
+            }
+            copy_path_recursive(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                depth + 1,
+            )?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(source, destination)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 預覽模式的右鍵選單：開啟、刪除、剪下、複製、貼上
+fn file_context_menu(
+    ui: &mut egui::Ui,
+    language: Language,
+    can_paste: bool,
+    path: &Path,
+    actions: &mut Vec<UiAction>,
+) {
+    // 選單文字不要換行：選單寬度跟著最長的項目走（英文、日文的文字比中文長）
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    ui.set_min_width(96.0);
+    if ui.button(tr(language, "開啟")).clicked() {
+        actions.push(UiAction::Open(path.to_path_buf()));
+        ui.close_menu();
+    }
+    ui.separator();
+    if ui.button(tr(language, "刪除")).clicked() {
+        actions.push(UiAction::Delete(path.to_path_buf()));
+        ui.close_menu();
+    }
+    ui.separator();
+    if ui.button(tr(language, "剪下")).clicked() {
+        actions.push(UiAction::Cut(path.to_path_buf()));
+        ui.close_menu();
+    }
+    if ui.button(tr(language, "複製")).clicked() {
+        actions.push(UiAction::Copy(path.to_path_buf()));
+        ui.close_menu();
+    }
+    if ui
+        .add_enabled(can_paste, egui::Button::new(tr(language, "貼上")))
+        .clicked()
+    {
+        actions.push(UiAction::Paste);
+        ui.close_menu();
+    }
+}
+
+fn tree_roots_fast() -> Vec<TreeNode> {
     let mut v = Vec::new();
     if let Some(h) = home_dir() {
         v.push(TreeNode::new("使用者資料夾".to_string(), h));
@@ -2281,6 +2940,13 @@ fn tree_roots() -> Vec<TreeNode> {
             v.push(TreeNode::new(label.to_string(), p));
         }
     }
+    v
+}
+
+/// 磁碟機清單。Windows 要逐一檢查 C: 到 Z:，斷線的網路磁碟或休眠中的外接硬碟可能讓
+/// 每一個磁碟卡好幾秒，所以這個函式只能在背景執行緒呼叫。
+fn tree_drive_roots() -> Vec<TreeNode> {
+    let mut v = Vec::new();
     #[cfg(windows)]
     {
         for letter in b'C'..=b'Z' {
@@ -2295,6 +2961,17 @@ fn tree_roots() -> Vec<TreeNode> {
         v.push(TreeNode::new("/".to_string(), PathBuf::from("/")));
     }
     v
+}
+
+fn spawn_drive_probe() -> Option<Receiver<Vec<TreeNode>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("drive-probe".to_string())
+        .spawn(move || {
+            let _ = tx.send(tree_drive_roots());
+        })
+        .ok()?;
+    Some(rx)
 }
 
 fn clear_tree_expansion_state(ctx: &egui::Context, nodes: &[TreeNode]) {
@@ -2372,8 +3049,9 @@ fn tree_ui(
             });
             let is_open = header.is_open();
             let response = header.body(|ui| {
-                if node.children.is_none() {
-                    node.children = Some(load_subdirs(&node.path));
+                node.ensure_children(ui.ctx());
+                if node.loading.is_some() {
+                    ui.spinner();
                 }
                 if let Some(children) = node.children.as_mut() {
                     for child in children {
@@ -2674,6 +3352,9 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::Japanese, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
             "このフォルダーに対応する画像や圧縮ファイルはありません"
         }
+        (Language::SimplifiedChinese, "正在讀取資料夾…") => "正在读取文件夹…",
+        (Language::English, "正在讀取資料夾…") => "Reading folder…",
+        (Language::Japanese, "正在讀取資料夾…") => "フォルダーを読み込み中…",
         (Language::SimplifiedChinese, "搜尋檔案…") => "搜索文件…",
         (Language::English, "搜尋檔案…") => "Search files…",
         (Language::Japanese, "搜尋檔案…") => "ファイルを検索…",
@@ -3001,6 +3682,105 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::Japanese, "影片已開啟，但音訊裝置初始化失敗") => {
             "動画を開きましたが、オーディオデバイスを初期化できません"
         }
+        (Language::SimplifiedChinese, "開啟") => "打开",
+        (Language::English, "開啟") => "Open",
+        (Language::Japanese, "開啟") => "開く",
+        (Language::SimplifiedChinese, "刪除") => "删除",
+        (Language::English, "刪除") => "Delete",
+        (Language::Japanese, "刪除") => "削除",
+        (Language::SimplifiedChinese, "剪下") => "剪切",
+        (Language::English, "剪下") => "Cut",
+        (Language::Japanese, "剪下") => "切り取り",
+        (Language::SimplifiedChinese, "複製") => "复制",
+        (Language::English, "複製") => "Copy",
+        (Language::Japanese, "複製") => "コピー",
+        (Language::SimplifiedChinese, "貼上") => "粘贴",
+        (Language::English, "貼上") => "Paste",
+        (Language::Japanese, "貼上") => "貼り付け",
+        (Language::SimplifiedChinese, "刪除確認") => "删除确认",
+        (Language::English, "刪除確認") => "Confirm Delete",
+        (Language::Japanese, "刪除確認") => "削除の確認",
+        (Language::SimplifiedChinese, "要把下列項目移到資源回收桶嗎？") => {
+            "要把以下项目移到回收站吗？"
+        }
+        (Language::English, "要把下列項目移到資源回收桶嗎？") => {
+            "Move this item to the Recycle Bin?"
+        }
+        (Language::Japanese, "要把下列項目移到資源回收桶嗎？") => {
+            "この項目をごみ箱に移動しますか？"
+        }
+        (Language::SimplifiedChinese, "路徑過長，無法移到資源回收桶") => {
+            "路径过长，无法移到回收站"
+        }
+        (Language::English, "路徑過長，無法移到資源回收桶") => {
+            "The path is too long to move to the Recycle Bin"
+        }
+        (Language::Japanese, "路徑過長，無法移到資源回收桶") => {
+            "パスが長すぎるため、ごみ箱に移動できません"
+        }
+        (Language::SimplifiedChinese, "目前只有 Windows 與 macOS 版支援移到資源回收桶") => {
+            "目前只有 Windows 和 macOS 版支持移到回收站"
+        }
+        (Language::English, "目前只有 Windows 與 macOS 版支援移到資源回收桶") => {
+            "Moving to the Recycle Bin is only supported on Windows and macOS"
+        }
+        (Language::Japanese, "目前只有 Windows 與 macOS 版支援移到資源回收桶") => {
+            "ごみ箱への移動は Windows と macOS 版のみ対応しています"
+        }
+        (Language::SimplifiedChinese, "要把下列項目移到垃圾桶嗎？") => {
+            "要把以下项目移到废纸篓吗？"
+        }
+        (Language::English, "要把下列項目移到垃圾桶嗎？") => {
+            "Move this item to the Trash?"
+        }
+        (Language::Japanese, "要把下列項目移到垃圾桶嗎？") => {
+            "この項目をゴミ箱に移動しますか？"
+        }
+        (Language::SimplifiedChinese, "來源已經不存在") => "来源已不存在",
+        (Language::English, "來源已經不存在") => "The source no longer exists",
+        (Language::Japanese, "來源已經不存在") => "元の項目が存在しません",
+        (Language::SimplifiedChinese, "不能把資料夾貼到它自己裡面") => {
+            "不能把文件夹粘贴到它自己里面"
+        }
+        (Language::English, "不能把資料夾貼到它自己裡面") => {
+            "Cannot paste a folder into itself"
+        }
+        (Language::Japanese, "不能把資料夾貼到它自己裡面") => {
+            "フォルダーをそれ自身の中に貼り付けることはできません"
+        }
+        (Language::SimplifiedChinese, "這個版本不支援 AV1 影片") => {
+            "这个版本不支持 AV1 视频"
+        }
+        (Language::English, "這個版本不支援 AV1 影片") => {
+            "This version does not support AV1 video"
+        }
+        (Language::Japanese, "這個版本不支援 AV1 影片") => {
+            "このバージョンは AV1 動画に対応していません"
+        }
+        (Language::SimplifiedChinese, "解碼器長時間沒有輸出畫面") => {
+            "解码器长时间没有输出画面"
+        }
+        (Language::English, "解碼器長時間沒有輸出畫面") => {
+            "The decoder produced no picture for a long time"
+        }
+        (Language::Japanese, "解碼器長時間沒有輸出畫面") => {
+            "デコーダーが長時間映像を出力しませんでした"
+        }
+        (Language::SimplifiedChinese, "資料夾層數太深") => "文件夹层数太深",
+        (Language::English, "資料夾層數太深") => "Folder nesting is too deep",
+        (Language::Japanese, "資料夾層數太深") => "フォルダーの階層が深すぎます",
+        (Language::SimplifiedChinese, "佈景主題") => "主题",
+        (Language::English, "佈景主題") => "Theme",
+        (Language::Japanese, "佈景主題") => "テーマ",
+        (Language::SimplifiedChinese, "淺色") => "浅色",
+        (Language::English, "淺色") => "Light",
+        (Language::Japanese, "淺色") => "ライト",
+        (Language::SimplifiedChinese, "深色") => "深色",
+        (Language::English, "深色") => "Dark",
+        (Language::Japanese, "深色") => "ダーク",
+        (Language::SimplifiedChinese, "隨系統") => "跟随系统",
+        (Language::English, "隨系統") => "System",
+        (Language::Japanese, "隨系統") => "システムに従う",
         _ => traditional,
     }
 }
@@ -3039,15 +3819,66 @@ fn localize_message(language: Language, message: &str) -> String {
         "影片已開啟，但音訊裝置初始化失敗",
         "已經是最後一部影片",
         "已經是第一部影片",
+        "路徑過長，無法移到資源回收桶",
+        "目前只有 Windows 與 macOS 版支援移到資源回收桶",
+        "來源已經不存在",
+        "不能把資料夾貼到它自己裡面",
+        "資料夾層數太深",
+        "這個版本不支援 AV1 影片",
+        "解碼器長時間沒有輸出畫面",
     ];
     for key in EXACT {
         if message == *key {
             return tr(language, key).to_string();
         }
     }
+    // 檔案管理（刪除、剪下、複製、貼上）的訊息：前綴翻譯，後面的細節再翻一次
+    for (prefix, translated) in [
+        (
+            "已移到資源回收桶：",
+            [
+                "已移到回收站：",
+                "Moved to the Recycle Bin: ",
+                "ごみ箱に移動しました：",
+            ],
+        ),
+        (
+            "已移到垃圾桶：",
+            [
+                "已移到废纸篓：",
+                "Moved to the Trash: ",
+                "ゴミ箱に移動しました：",
+            ],
+        ),
+        (
+            "無法刪除：",
+            ["无法删除：", "Cannot delete: ", "削除できません："],
+        ),
+        ("已複製：", ["已复制：", "Copied: ", "コピーしました："]),
+        ("已剪下：", ["已剪切：", "Cut: ", "切り取りました："]),
+        ("已貼上：", ["已粘贴：", "Pasted: ", "貼り付けました："]),
+        (
+            "無法貼上：",
+            ["无法粘贴：", "Cannot paste: ", "貼り付けできません："],
+        ),
+    ] {
+        if let Some(detail) = message.strip_prefix(prefix) {
+            let localized_prefix = match language {
+                Language::TraditionalChinese => prefix,
+                Language::SimplifiedChinese => translated[0],
+                Language::English => translated[1],
+                Language::Japanese => translated[2],
+            };
+            return format!("{localized_prefix}{}", localize_message(language, detail));
+        }
+    }
     for prefix in ["無法開啟影片：", "影片已開啟，但音訊裝置初始化失敗："] {
         if let Some(detail) = message.strip_prefix(prefix) {
-            return format!("{}: {detail}", tr(language, prefix.trim_end_matches('：')));
+            return format!(
+                "{}: {}",
+                tr(language, prefix.trim_end_matches('：')),
+                localize_message(language, detail)
+            );
         }
     }
     if let Some(dimensions) = message.strip_prefix("圖片尺寸過大（") {
@@ -3168,10 +3999,79 @@ fn localize_message(language: Language, message: &str) -> String {
     message.to_string()
 }
 
+/// 佈景主題。Light＝沿用原本的外觀（egui 預設的淺色外觀），Dark＝近黑色，System＝跟隨系統。
+#[derive(Clone, Copy, PartialEq, Default)]
+enum ThemeChoice {
+    #[default]
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemeChoice {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    fn from_code(code: &str) -> Self {
+        match code {
+            "dark" => Self::Dark,
+            "system" => Self::System,
+            _ => Self::Light,
+        }
+    }
+}
+
+/// 近黑色的深色外觀：以 egui 的深色為底，把背景與按鈕底色都壓到接近黑色。
+fn near_black_visuals() -> egui::Visuals {
+    let gray = egui::Color32::from_gray;
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = gray(8);
+    v.window_fill = gray(14);
+    v.window_stroke = egui::Stroke::new(1.0_f32, gray(48));
+    v.extreme_bg_color = gray(0);
+    v.faint_bg_color = gray(16);
+    v.code_bg_color = gray(22);
+    v.widgets.noninteractive.bg_fill = gray(14);
+    v.widgets.noninteractive.weak_bg_fill = gray(14);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, gray(40));
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, gray(165));
+    v.widgets.inactive.bg_fill = gray(30);
+    v.widgets.inactive.weak_bg_fill = gray(24);
+    v.widgets.hovered.bg_fill = gray(48);
+    v.widgets.hovered.weak_bg_fill = gray(40);
+    v.widgets.active.bg_fill = gray(64);
+    v.widgets.active.weak_bg_fill = gray(56);
+    v.widgets.open.bg_fill = gray(24);
+    v.widgets.open.weak_bg_fill = gray(24);
+    v
+}
+
+/// 啟動時呼叫一次：設定「深色」那一組外觀為近黑色。
+/// 「淺色」那一組刻意不動，維持 egui 預設的淺色外觀（也就是這個程式一直以來在淺色模式下的樣子）；
+/// 實際用哪一組由 `apply_theme_choice` 決定。
+fn install_theme_visuals(ctx: &egui::Context) {
+    ctx.set_visuals_of(egui::Theme::Dark, near_black_visuals());
+}
+
+fn apply_theme_choice(ctx: &egui::Context, choice: ThemeChoice) {
+    ctx.set_theme(match choice {
+        ThemeChoice::Light => egui::ThemePreference::Light,
+        ThemeChoice::Dark => egui::ThemePreference::Dark,
+        ThemeChoice::System => egui::ThemePreference::System,
+    });
+}
+
 #[derive(Default)]
 struct State {
     last_dir: Option<String>,
-    pos: HashMap<String, usize>,
+    /// 每本書的閱讀進度：路徑 → (頁碼, 最近使用序號)。序號越大越新，超過上限時淘汰最舊的。
+    pos: HashMap<String, (usize, u64)>,
+    pos_seq: u64,
     spread: Option<bool>,
     rtl: Option<bool>,
     cover_alone: Option<bool>,
@@ -3182,6 +4082,7 @@ struct State {
     tree_height: Option<f32>,
     tree_expanded: HashSet<String>,
     language: Language,
+    theme: ThemeChoice,
     /// 影片音量（0.0～1.0）；換影片或重開程式後沿用
     video_volume: Option<f32>,
 }
@@ -3197,6 +4098,83 @@ fn state_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("RY_MangaReader").join("state.txt"))
+}
+
+enum StateWriteMsg {
+    Write(PathBuf, Vec<u8>),
+    Flush(Sender<()>),
+}
+
+/// 設定檔的背景寫入執行緒。寫檔（含 fsync）在慢速硬碟或有防毒軟體時可能要幾十毫秒到數秒，
+/// 不能放在畫面更新的執行緒上；連續多次存檔時只寫最新的一份。
+fn state_writer() -> &'static Option<Mutex<Sender<StateWriteMsg>>> {
+    static WRITER: std::sync::OnceLock<Option<Mutex<Sender<StateWriteMsg>>>> =
+        std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<StateWriteMsg>();
+        let spawned = std::thread::Builder::new()
+            .name("state-writer".to_string())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut batch = vec![first];
+                    while let Ok(next) = rx.try_recv() {
+                        batch.push(next);
+                    }
+                    let mut latest: Option<(PathBuf, Vec<u8>)> = None;
+                    let mut acks: Vec<Sender<()>> = Vec::new();
+                    for message in batch {
+                        match message {
+                            StateWriteMsg::Write(path, contents) => latest = Some((path, contents)),
+                            StateWriteMsg::Flush(ack) => acks.push(ack),
+                        }
+                    }
+                    if let Some((path, contents)) = latest {
+                        if let Err(error) = write_state_atomically(&path, &contents) {
+                            eprintln!("[settings] failed to save {}: {error}", path.display());
+                        }
+                    }
+                    for ack in acks {
+                        let _ = ack.send(());
+                    }
+                }
+            });
+        spawned.ok().map(|_| Mutex::new(tx))
+    })
+}
+
+fn queue_state_write(path: PathBuf, contents: Vec<u8>) {
+    if let Some(writer) = state_writer() {
+        if let Ok(tx) = writer.lock() {
+            match tx.send(StateWriteMsg::Write(path, contents)) {
+                Ok(()) => return,
+                Err(mpsc::SendError(StateWriteMsg::Write(path, contents))) => {
+                    // 背景執行緒不在了：退回同步寫入，至少不要遺失設定
+                    if let Err(error) = write_state_atomically(&path, &contents) {
+                        eprintln!("[settings] failed to save {}: {error}", path.display());
+                    }
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+    if let Err(error) = write_state_atomically(&path, &contents) {
+        eprintln!("[settings] failed to save {}: {error}", path.display());
+    }
+}
+
+/// 結束程式前呼叫：等背景執行緒把排隊中的設定寫完（最多等 3 秒）。
+fn flush_state_writes() {
+    if let Some(writer) = state_writer() {
+        let (ack_tx, ack_rx) = mpsc::channel::<()>();
+        let sent = writer
+            .lock()
+            .map(|tx| tx.send(StateWriteMsg::Flush(ack_tx)).is_ok())
+            .unwrap_or(false);
+        if sent {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(3));
+        }
+    }
 }
 
 fn write_state_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -3244,7 +4222,35 @@ fn write_state_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+const POS_LIMIT: usize = 20_000; // 最多記住幾本書的閱讀進度
+
 impl State {
+    /// 記錄某本書讀到第幾頁，並標成「最近使用」。
+    fn touch_pos(&mut self, key: String, page: usize) {
+        self.pos_seq += 1;
+        self.pos.insert(key, (page, self.pos_seq));
+        if self.pos.len() > POS_LIMIT + 1000 {
+            self.trim_pos();
+        }
+    }
+
+    /// 超過上限時，淘汰最久沒用的進度紀錄。
+    fn trim_pos(&mut self) {
+        if self.pos.len() <= POS_LIMIT {
+            return;
+        }
+        let mut items: Vec<(u64, String)> = self
+            .pos
+            .iter()
+            .map(|(key, (_, seq))| (*seq, key.clone()))
+            .collect();
+        items.sort_unstable();
+        let excess = items.len() - POS_LIMIT;
+        for (_, key) in items.into_iter().take(excess) {
+            self.pos.remove(&key);
+        }
+    }
+
     fn clear_reading_history(&mut self) {
         self.pos.clear();
         self.last_dir = None;
@@ -3253,18 +4259,25 @@ impl State {
     }
 
     fn load() -> State {
-        let mut st = State::default();
-        let Some(path) = state_path() else { return st };
+        let Some(path) = state_path() else {
+            return State::default();
+        };
         // 設定檔正常只有幾 KB；超過 4 MiB 視為損毀，直接忽略，避免被塞爆記憶體
         if std::fs::metadata(&path)
             .map(|m| m.len() > 4 << 20)
             .unwrap_or(false)
         {
-            return st;
+            return State::default();
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
-            return st;
+            return State::default();
         };
+        State::parse(&text)
+    }
+
+    /// 設定檔內容 → State。和磁碟讀寫分開，單元測試才能直接驗證讀寫是否對稱。
+    fn parse(text: &str) -> State {
+        let mut st = State::default();
         for line in text.lines() {
             if let Some((k, v)) = line.split_once('\t') {
                 match k {
@@ -3300,6 +4313,7 @@ impl State {
                         }
                     }
                     "language" => st.language = Language::from_code(v),
+                    "theme" => st.theme = ThemeChoice::from_code(v),
                     "video_volume" => {
                         st.video_volume = v
                             .parse::<f32>()
@@ -3309,19 +4323,24 @@ impl State {
                     }
                     _ => {
                         if let Ok(n) = k.parse::<usize>() {
-                            if st.pos.len() < 20_000 {
-                                st.pos.insert(v.to_string(), n);
-                            }
+                            // 檔案裡的順序就是「舊 → 新」，依序載入就會得到正確的新舊序號
+                            st.touch_pos(v.to_string(), n);
                         }
                     }
                 }
             }
         }
+        st.trim_pos();
         st
     }
 
     fn save(&self) {
         let Some(path) = state_path() else { return };
+        queue_state_write(path, self.serialize().into_bytes());
+    }
+
+    /// State → 設定檔內容（`parse` 的反向）。
+    fn serialize(&self) -> String {
         let mut out = String::new();
         if let Some(d) = &self.last_dir {
             out.push_str(&format!("dir\t{d}\n"));
@@ -3367,15 +4386,17 @@ impl State {
             out.push_str(&format!("tree_open\t{path}\n"));
         }
         out.push_str(&format!("language\t{}\n", self.language.code()));
+        out.push_str(&format!("theme\t{}\n", self.theme.code()));
         if let Some(v) = self.video_volume.filter(|n| n.is_finite()) {
             out.push_str(&format!("video_volume\t{}\n", v.clamp(0.0, 1.0)));
         }
-        for (path, page) in &self.pos {
+        // 依「最近使用」由舊到新寫出，下次載入就能還原新舊順序
+        let mut recent: Vec<(&String, &(usize, u64))> = self.pos.iter().collect();
+        recent.sort_by_key(|(_, (_, seq))| *seq);
+        for (path, (page, _)) in recent {
             out.push_str(&format!("{page}\t{path}\n"));
         }
-        if let Err(error) = write_state_atomically(&path, out.as_bytes()) {
-            eprintln!("[settings] failed to save {}: {error}", path.display());
-        }
+        out
     }
 }
 
@@ -3399,9 +4420,46 @@ enum NavStart {
     First,
 }
 
+/// 資料夾掃描完成後要選取哪一個項目
+struct PendingSelect {
+    name: Option<String>,
+    /// 只比對資料夾（回上一層時，同名的檔案不算）
+    folder_only: bool,
+    /// 找不到名稱時，改選這個位置附近的項目
+    fallback_index: Option<usize>,
+}
+
+/// 掃描資料夾時，畫面執行緒最多等這麼久。本機資料夾通常在這之內完成，行為和以前同步掃描一樣；
+/// 網路磁碟或超大資料夾則改成背景完成，畫面不會凍結。
+const BROWSE_SCAN_SYNC_WAIT: Duration = Duration::from_millis(150);
+
+/// 「剪下／複製」記住的是要複製還是搬移
+#[derive(Clone, Copy, PartialEq)]
+enum ClipMode {
+    Copy,
+    Cut,
+}
+
+/// 等待使用者確認的刪除要求
+struct DeleteRequest {
+    path: PathBuf,
+    /// 顯示給使用者看的檔名
+    name: String,
+    /// 是不是在閱讀模式按 Delete 鍵觸發的（成功後要自動切到下一項）
+    from_reading: bool,
+}
+
 enum UiAction {
     /// 開啟檔案（圖片 / 壓縮檔）
     Open(PathBuf),
+    /// 刪除（移到資源回收桶，會先詢問）
+    Delete(PathBuf),
+    /// 剪下
+    Cut(PathBuf),
+    /// 複製
+    Copy(PathBuf),
+    /// 貼到目前瀏覽的資料夾
+    Paste,
     /// 切到某個資料夾的縮圖瀏覽
     Browse(PathBuf),
     /// 關閉目前開啟的檔案，回到縮圖
@@ -3460,6 +4518,8 @@ struct App {
     folder_media_pos: Option<usize>,
     page: usize,
     cache: HashMap<usize, Slot>,
+    /// 背景讀取失敗的頁面：(失敗時間, 已重試次數)。暫時性的失敗（檔案被別的程式短暫鎖住等）會自動重試。
+    failed_info: HashMap<usize, (Instant, u8)>,
     spread: bool,
     rtl: bool,
     cover_alone: bool,
@@ -3479,6 +4539,8 @@ struct App {
     entries: Vec<FileEntry>,
     sort: SortSpec,
     tree_roots: Vec<TreeNode>,
+    /// 背景執行緒偵測磁碟機的結果（偵測完成後併入 `tree_roots`）
+    drive_roots_rx: Option<Receiver<Vec<TreeNode>>>,
     thumbs: HashMap<PathBuf, Thumb>,
     thumb_gen: Arc<AtomicU64>,
     job_queue: Arc<JobQueue<ThumbJob>>,
@@ -3486,7 +4548,7 @@ struct App {
     selected_thumb: Option<usize>,
     search_query: String,
     /// 壓縮檔內搜尋結果的快取：(搜尋字串, 書的代號, 符合的頁碼)
-    archive_filter: Option<(String, u64, Vec<usize>)>,
+    archive_filter: Option<(String, u64, Arc<Vec<usize>>)>,
     /// 「關於」視窗的磁碟縮圖快取統計：(更新時間, 檔案數, 大小)
     about_stats: Option<(Instant, u64, usize, u64)>,
     thumbnail_disk_cache: ThumbnailDiskCache,
@@ -3504,6 +4566,10 @@ struct App {
     nav_start: Option<NavStart>,
     last_switch: Option<Instant>,
     notice: Option<(String, Instant)>,
+    /// 預覽模式「剪下／複製」的項目（程式內部的剪貼簿，只在這個程式裡貼上）
+    file_clipboard: Option<(PathBuf, ClipMode)>,
+    /// 等待使用者按「刪除」確認的項目
+    pending_delete: Option<DeleteRequest>,
     // GIF 動畫播放時鐘
     anim_start: Instant,
     anim_page: usize,
@@ -3518,12 +4584,18 @@ struct App {
     page_rx: Receiver<PageResult>,
     page_gen: Arc<AtomicU64>,
     view_page: Arc<AtomicUsize>,
-    last_view: Vec<(egui::TextureHandle, egui::Vec2)>,
+    last_view: Vec<(PageTexture, egui::Vec2)>,
+    /// 背景掃描中的資料夾（網路磁碟或很大的資料夾）；掃完前 `entries` 是空的
+    browse_scan: Option<Receiver<Vec<FileEntry>>>,
+    /// 掃描完成後要選取的項目（例如回上一層時選取剛離開的資料夾）
+    pending_select: Option<PendingSelect>,
     // 獨立影片播放器；不放進 Book，避免沿用圖片翻頁與動畫控制。
     video_player: Option<egui_video::Player>,
     audio_device: Option<egui_video::AudioDevice>,
     egui_ctx: egui::Context,
     video_seek_repeat: Option<(egui::Key, Instant)>,
+    /// 按住方向鍵快速倒退時，使用者「真正想去」的時間點（毫秒）；放開後會精準跳過去
+    video_seek_hold_target: Option<i64>,
     /// 目前的影片音量（0.0～1.0）：開新影片時套用，使用者調整後會寫進設定檔
     video_volume: f32,
     // 延遲寫入閱讀進度（避免每翻一頁就寫一次硬碟）
@@ -3604,6 +4676,14 @@ impl App {
 
     fn new(arg: Option<PathBuf>, ctx: egui::Context) -> App {
         let state = State::load();
+        apply_theme_choice(&ctx, state.theme);
+        set_name_encoding_hint(state.language);
+        let drive_roots_rx = spawn_drive_probe();
+        let mut tree_roots = tree_roots_fast();
+        if drive_roots_rx.is_none() {
+            // 背景執行緒起不來時才在這裡同步偵測
+            tree_roots.extend(tree_drive_roots());
+        }
         let spread = state.spread.unwrap_or(false);
         let rtl = state.rtl.unwrap_or(true);
         let cover_alone = state.cover_alone.unwrap_or(true);
@@ -3647,6 +4727,7 @@ impl App {
             folder_media_pos: None,
             page: 0,
             cache: HashMap::new(),
+            failed_info: HashMap::new(),
             spread,
             rtl,
             cover_alone,
@@ -3664,7 +4745,8 @@ impl App {
             browse_dir: None,
             entries: Vec::new(),
             sort,
-            tree_roots: tree_roots(),
+            tree_roots,
+            drive_roots_rx,
             thumbs: HashMap::new(),
             thumb_gen,
             job_queue,
@@ -3687,6 +4769,8 @@ impl App {
             nav_start: None,
             last_switch: None,
             notice: None,
+            file_clipboard: None,
+            pending_delete: None,
             anim_start: Instant::now(),
             anim_page: usize::MAX,
             anim_started: false,
@@ -3698,10 +4782,13 @@ impl App {
             page_gen,
             view_page,
             last_view: Vec::new(),
+            browse_scan: None,
+            pending_select: None,
             video_player: None,
             audio_device,
             egui_ctx: ctx,
             video_seek_repeat: None,
+            video_seek_hold_target: None,
             video_volume,
             save_due: None,
         };
@@ -3771,6 +4858,7 @@ impl App {
                 self.saved_page = usize::MAX;
                 self.last_view.clear();
                 self.video_seek_repeat = None;
+                self.video_seek_hold_target = None;
             }
             Err(error) => {
                 self.status = format!("無法開啟影片：{error}");
@@ -3779,11 +4867,35 @@ impl App {
         }
     }
 
-    fn seek_video_by(&mut self, delta_ms: i64) {
+    /// 以目前位置為基準跳 `delta_ms`。
+    /// `approximate` 為 true 時只跳到最近的關鍵幀（很快，用在按住方向鍵快速倒退），
+    /// 並記下真正的目標；放開按鍵後由 `finish_video_hold_seek` 精準對位。
+    fn seek_video_by(&mut self, delta_ms: i64, approximate: bool) {
+        // 近似 seek 之後，播放器顯示的位置是關鍵幀的時間，所以要以「真正的目標」為基準繼續累加
+        let hold = self.video_seek_hold_target;
         if let Some(player) = self.video_player.as_mut() {
             if player.duration_ms > 0 {
-                let target = (player.elapsed_ms() + delta_ms).clamp(0, player.duration_ms);
-                player.seek(target as f32 / player.duration_ms as f32);
+                let base = hold.unwrap_or_else(|| player.elapsed_ms());
+                let target = (base + delta_ms).clamp(0, player.duration_ms);
+                let fraction = target as f32 / player.duration_ms as f32;
+                if approximate {
+                    player.seek_approx(fraction);
+                    self.video_seek_hold_target = Some(target);
+                } else {
+                    player.seek(fraction);
+                    self.video_seek_hold_target = None;
+                }
+            }
+        }
+    }
+
+    /// 放開方向鍵：如果剛才是用近似 seek 快速倒退，這裡精準跳到真正的目標
+    fn finish_video_hold_seek(&mut self) {
+        if let Some(target) = self.video_seek_hold_target.take() {
+            if let Some(player) = self.video_player.as_mut() {
+                if player.duration_ms > 0 {
+                    player.seek(target as f32 / player.duration_ms as f32);
+                }
             }
         }
     }
@@ -3878,10 +4990,7 @@ impl App {
                 Slot::Ready(image) => image
                     .frames
                     .iter()
-                    .map(|(texture, _)| {
-                        let size = texture.size();
-                        size[0] as u64 * size[1] as u64 * 4
-                    })
+                    .map(|(texture, _)| texture.bytes() as u64)
                     .sum::<u64>(),
                 _ => 0,
             })
@@ -3910,11 +5019,93 @@ impl App {
         self.job_queue.clear();
         self.thumbs.clear();
         self.selected_thumb = None;
-        self.entries = scan_dir(&dir);
-        sort_entries(&mut self.entries, self.sort);
+        self.pending_select = None;
+        self.list_seen = usize::MAX;
+        // 掃描放到背景執行緒；只等一小段時間，等不到就先顯示「正在讀取」，完成後由 poll_browse_scan 接手
+        let (tx, rx) = mpsc::channel();
+        let scan_target = dir.clone();
+        let sort = self.sort;
+        let ctx = self.egui_ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("browse-scan".to_string())
+            .spawn(move || {
+                let entries = std::panic::catch_unwind(|| {
+                    let mut entries = scan_dir(&scan_target);
+                    sort_entries(&mut entries, sort);
+                    entries
+                })
+                .unwrap_or_default();
+                if tx.send(entries).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        self.browse_scan = None;
+        self.entries = match spawned {
+            Ok(_) => match rx.recv_timeout(BROWSE_SCAN_SYNC_WAIT) {
+                Ok(entries) => entries,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.browse_scan = Some(rx);
+                    Vec::new()
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Vec::new(),
+            },
+            // 無法建立執行緒（極少見）：退回同步掃描
+            Err(_) => {
+                let mut entries = scan_dir(&dir);
+                sort_entries(&mut entries, self.sort);
+                entries
+            }
+        };
         self.state.last_dir = Some(dir.to_string_lossy().to_string());
         self.state.save();
         self.browse_dir = Some(dir);
+    }
+
+    /// 背景掃描的資料夾完成了：換上清單，並套用等待中的選取
+    fn poll_browse_scan(&mut self) {
+        let Some(rx) = self.browse_scan.as_ref() else {
+            return;
+        };
+        let entries = match rx.try_recv() {
+            Ok(entries) => entries,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.browse_scan = None;
+        self.entries = entries;
+        // 掃描期間使用者可能改了排序
+        sort_entries(&mut self.entries, self.sort);
+        self.list_seen = usize::MAX;
+        if let Some(select) = self.pending_select.take() {
+            self.apply_select(select);
+        }
+    }
+
+    fn apply_select(&mut self, select: PendingSelect) {
+        let found = select.name.as_ref().and_then(|name| {
+            self.entries.iter().position(|e| {
+                &e.name == name && (!select.folder_only || e.kind == EntryKind::Folder)
+            })
+        });
+        let target = found.or_else(|| {
+            select
+                .fallback_index
+                .filter(|_| !self.entries.is_empty())
+                .map(|i| i.min(self.entries.len() - 1))
+        });
+        if let Some(index) = target {
+            self.selected_thumb = Some(index);
+            self.scroll_to_selected = true;
+        }
+    }
+
+    /// 資料夾已經掃完就立刻選取；還在背景掃描就等掃完再選
+    fn select_after_scan(&mut self, select: PendingSelect) {
+        if self.browse_scan.is_some() {
+            self.pending_select = Some(select);
+        } else {
+            self.apply_select(select);
+        }
     }
 
     fn refresh(&mut self) {
@@ -3932,6 +5123,7 @@ impl App {
         let old_player = self.video_player.take();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(old_player)));
         self.video_seek_repeat = None;
+        self.video_seek_hold_target = None;
         // 回到縮圖時，讓剛剛看的那個檔案維持選取
         let cur_name = match (&self.book, &self.book_path) {
             (Some(Book::Folder { files }), _) => files
@@ -3974,15 +5166,12 @@ impl App {
         };
         let name = cur.file_name().map(|n| n.to_string_lossy().to_string());
         self.browse_to(parent);
-        if let Some(name) = name {
-            if let Some(i) = self
-                .entries
-                .iter()
-                .position(|e| e.kind == EntryKind::Folder && e.name == name)
-            {
-                self.selected_thumb = Some(i);
-                self.scroll_to_selected = true;
-            }
+        if name.is_some() {
+            self.select_after_scan(PendingSelect {
+                name,
+                folder_only: true,
+                fallback_index: None,
+            });
         }
     }
 
@@ -4163,7 +5352,7 @@ impl App {
         let page = match self.nav_start.take() {
             Some(NavStart::First) => 0,
             None => start
-                .or_else(|| self.state.pos.get(&key).copied())
+                .or_else(|| self.state.pos.get(&key).map(|(page, _)| *page))
                 .unwrap_or(0)
                 .min(len.saturating_sub(1)),
         };
@@ -4207,6 +5396,338 @@ impl App {
         });
         self.list_seen = usize::MAX;
         self.set_browse_dir(dir);
+    }
+
+    fn request_delete(&mut self, path: PathBuf, from_reading: bool) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        self.pending_delete = Some(DeleteRequest {
+            path,
+            name,
+            from_reading,
+        });
+    }
+
+    /// 閱讀模式按 Delete：只處理「獨立的圖片」（資料夾裡的單張圖片）與「影片」；
+    /// 壓縮檔與 PDF 裡的頁面不是獨立檔案，不處理。
+    fn request_reading_delete(&mut self) {
+        let path = if self.video_player.is_some() {
+            self.book_path.clone()
+        } else {
+            self.folder_file_at(self.page)
+        };
+        if let Some(path) = path {
+            self.request_delete(path, true);
+        }
+    }
+
+    /// 刪除確認視窗
+    fn delete_dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.pending_delete.as_ref() else {
+            return;
+        };
+        let language = self.state.language;
+        let name = display_name(&request.name);
+        let mut decision: Option<bool> = None;
+        egui::Window::new(tr(language, "刪除確認"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                let prompt = if cfg!(target_os = "macos") {
+                    "要把下列項目移到垃圾桶嗎？"
+                } else {
+                    "要把下列項目移到資源回收桶嗎？"
+                };
+                ui.label(tr(language, prompt));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(name).strong());
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr(language, "刪除")).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(tr(language, "取消")).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            decision = Some(false);
+        }
+        // Enter 確認刪除；但如果使用者用 Tab 把焦點移到某個按鈕上，Enter 就交給那個按鈕處理
+        if decision.is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            decision = Some(true);
+        }
+        match decision {
+            Some(true) => self.confirm_delete(),
+            Some(false) => self.pending_delete = None,
+            None => {}
+        }
+    }
+
+    fn confirm_delete(&mut self) {
+        let Some(request) = self.pending_delete.take() else {
+            return;
+        };
+        if request.from_reading {
+            self.delete_while_reading(request);
+            return;
+        }
+        match move_to_recycle_bin(&request.path) {
+            Ok(()) => {
+                let index = self.entries.iter().position(|e| e.path == request.path);
+                self.forget_deleted_entry(&request.path);
+                self.reload_after_file_op(None, index);
+                self.notice = Some((
+                    format!("{MOVED_TO_BIN_PREFIX}{}", request.name),
+                    Instant::now(),
+                ));
+            }
+            Err(error) => self.status = format!("無法刪除：{error}"),
+        }
+    }
+
+    /// 檔案已經刪掉了：把它從縮圖清單與選取狀態裡拿掉
+    /// 清掉樹狀資料夾清單的快取，讓新增或刪除的資料夾下次展開時重新讀取
+    fn invalidate_tree_cache(&mut self) {
+        for root in &mut self.tree_roots {
+            root.children = None;
+            root.loading = None;
+        }
+    }
+
+    /// 檔案操作（刪除、貼上）之後：重新讀取目前資料夾與樹狀清單，並選取適當的項目。
+    /// 優先選取名稱是 `select_name` 的項目；找不到就選取 `fallback_index` 附近的項目。
+    fn reload_after_file_op(&mut self, select_name: Option<String>, fallback_index: Option<usize>) {
+        self.invalidate_tree_cache();
+        self.refresh();
+        self.select_after_scan(PendingSelect {
+            name: select_name,
+            folder_only: false,
+            fallback_index,
+        });
+    }
+
+    fn forget_deleted_entry(&mut self, path: &Path) {
+        self.thumbs.remove(path);
+        if let Some(index) = self.entries.iter().position(|e| e.path == path) {
+            self.entries.remove(index);
+            self.selected_thumb = match self.selected_thumb {
+                Some(selected) if selected == index => {
+                    if self.entries.is_empty() {
+                        None
+                    } else {
+                        Some(index.min(self.entries.len() - 1))
+                    }
+                }
+                Some(selected) if selected > index => Some(selected - 1),
+                other => other,
+            };
+            self.list_seen = usize::MAX;
+        }
+    }
+
+    /// 閱讀模式刪除目前的圖片或影片。
+    /// 成功：自動切到下一項；已是最後一項就回到預覽模式。失敗：留在原本的畫面。
+    fn delete_while_reading(&mut self, request: DeleteRequest) {
+        let path = request.path;
+        let is_video = self.video_player.is_some();
+
+        // 先算出「下一項」（刪完要切過去的目標）：同資料夾的圖片與影片，依目前排序
+        let parent = path.parent().map(Path::to_path_buf);
+        let mut media: Vec<FileEntry> = parent
+            .as_deref()
+            .map(scan_dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| matches!(e.kind, EntryKind::Image | EntryKind::Video))
+            .collect();
+        sort_entries(&mut media, self.sort);
+        let next: Option<FileEntry> = media
+            .iter()
+            .position(|e| e.path == path)
+            .and_then(|p| media.get(p + 1))
+            .cloned();
+        media.retain(|e| e.path != path);
+
+        // 影片播放中檔案是被占用的，Windows 不允許刪除，所以先關掉播放器
+        let resume_ms = self.video_player.as_ref().map(|p| p.elapsed_ms());
+        if is_video {
+            self.close_book();
+        }
+
+        match move_to_recycle_bin(&path) {
+            Err(error) => {
+                let message = format!("無法刪除：{error}");
+                if is_video {
+                    // 刪除失敗：把影片重新打開，並回到剛剛的位置
+                    self.open_video(path.clone());
+                    if let (Some(ms), Some(player)) = (resume_ms, self.video_player.as_mut()) {
+                        if player.duration_ms > 0 {
+                            player.seek(ms as f32 / player.duration_ms as f32);
+                        }
+                    }
+                }
+                self.status = message;
+            }
+            Ok(()) => {
+                let deleted_index = self.entries.iter().position(|e| e.path == path);
+                self.forget_deleted_entry(&path);
+                self.folder_media = media;
+                self.folder_media_pos = None;
+                match next {
+                    None => {
+                        // 已是最後一項：返回預覽模式（影片在刪除前就已經關閉）
+                        if !is_video {
+                            self.close_book();
+                        }
+                    }
+                    Some(entry) if entry.kind == EntryKind::Video => {
+                        self.folder_media_pos =
+                            self.folder_media.iter().position(|e| e.path == entry.path);
+                        self.open_video(entry.path);
+                    }
+                    Some(entry) => {
+                        // 圖片：重新讀取資料夾（不再包含剛刪掉的檔案），並跳到下一張
+                        self.close_book();
+                        if let Some(dir) = entry.path.parent().map(Path::to_path_buf) {
+                            match Book::open(&dir, self.sort) {
+                                Ok((book, effective, _)) => {
+                                    let index = match &book {
+                                        Book::Folder { files } => {
+                                            files.iter().position(|p| p == &entry.path)
+                                        }
+                                        _ => None,
+                                    }
+                                    .unwrap_or(0);
+                                    self.install_book(book, effective, Some(index));
+                                }
+                                Err(error) => self.status = error,
+                            }
+                        }
+                    }
+                }
+                self.reload_after_file_op(None, deleted_index);
+                self.notice = Some((
+                    format!("{MOVED_TO_BIN_PREFIX}{}", request.name),
+                    Instant::now(),
+                ));
+            }
+        }
+    }
+
+    /// 貼上事件帶來的剪貼簿文字，是不是我們剛剛「剪下／複製」時放進去的那一份
+    fn clipboard_matches(&self, text: &str) -> bool {
+        self.file_clipboard
+            .as_ref()
+            .is_some_and(|(path, _)| path.to_string_lossy() == text.trim())
+    }
+
+    fn clip_path(&mut self, ctx: &egui::Context, path: PathBuf, mode: ClipMode) {
+        // 同時把路徑文字放進系統剪貼簿：egui 只有在剪貼簿裡有文字時才會送出 Ctrl／Cmd+V 的貼上事件，
+        // 之後貼上時再比對這段文字，確認剪貼簿還沒有被別的東西取代
+        ctx.copy_text(path.to_string_lossy().to_string());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let message = match mode {
+            ClipMode::Copy => format!("已複製：{name}"),
+            ClipMode::Cut => format!("已剪下：{name}"),
+        };
+        self.file_clipboard = Some((path, mode));
+        self.notice = Some((message, Instant::now()));
+    }
+
+    /// 把「剪下／複製」的項目貼到目前瀏覽的資料夾
+    fn paste_clipboard(&mut self) {
+        let Some((source, mode)) = self.file_clipboard.clone() else {
+            return;
+        };
+        let Some(dir) = self.browse_dir.clone() else {
+            return;
+        };
+        let Some(name) = source.file_name().map(|n| n.to_os_string()) else {
+            return;
+        };
+        if std::fs::symlink_metadata(&source).is_err() {
+            self.file_clipboard = None;
+            self.status = "無法貼上：來源已經不存在".to_string();
+            return;
+        }
+        if mode == ClipMode::Cut && source.parent() == Some(dir.as_path()) {
+            // 剪下後貼回原本的資料夾：等於沒有動作
+            self.file_clipboard = None;
+            return;
+        }
+        let is_dir = source.is_dir();
+        if is_dir && dir.starts_with(&source) {
+            self.status = "無法貼上：不能把資料夾貼到它自己裡面".to_string();
+            return;
+        }
+        let destination = unique_destination(&dir, &name, is_dir);
+        let result = match mode {
+            ClipMode::Copy => copy_path_recursive(&source, &destination, 0),
+            ClipMode::Cut => match std::fs::rename(&source, &destination) {
+                Ok(()) => Ok(()),
+                // 不同磁碟無法直接搬移：先複製，成功後再把原本的移到資源回收桶
+                Err(_) => copy_path_recursive(&source, &destination, 0)
+                    .and_then(|()| move_to_recycle_bin(&source)),
+            },
+        };
+        match result {
+            Ok(()) => {
+                if mode == ClipMode::Cut {
+                    self.file_clipboard = None;
+                }
+                let new_name = destination
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                // 貼上的項目就在目前資料夾裡：重新讀取資料夾（同一個資料夾不會被 set_browse_dir 重讀），
+                // 並選取剛貼上的項目
+                self.reload_after_file_op(Some(new_name.clone()), None);
+                self.notice = Some((format!("已貼上：{new_name}"), Instant::now()));
+            }
+            Err(error) => {
+                // 清掉做到一半的結果，避免留下不完整的檔案
+                if std::fs::symlink_metadata(&destination).is_ok() {
+                    let _ = if destination.is_dir() {
+                        std::fs::remove_dir_all(&destination)
+                    } else {
+                        std::fs::remove_file(&destination)
+                    };
+                }
+                self.status = format!("無法貼上：{error}");
+            }
+        }
+    }
+
+    fn poll_drive_roots(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.drive_roots_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(drives) => {
+                self.tree_roots.extend(drives);
+                self.drive_roots_rx = None;
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                // 還在偵測中：過一會兒再看
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.drive_roots_rx = None;
+            }
+        }
     }
 
     fn poll_loading(&mut self, ctx: &egui::Context) {
@@ -4278,7 +5799,7 @@ impl App {
             Some(p) => p.to_string_lossy().to_string(),
             None => return,
         };
-        self.state.pos.insert(key, self.page);
+        self.state.touch_pos(key, self.page);
         self.saved_page = self.page;
         // 停止翻頁約 1 秒後才真的寫檔（結束程式時會立刻寫）
         self.save_due = Some(Instant::now() + Duration::from_millis(1000));
@@ -4297,6 +5818,7 @@ impl App {
 
     fn reset_pages(&mut self) {
         self.cache.clear();
+        self.failed_info.clear();
         self.page_gen.fetch_add(1, SeqCst); // 讓背景還在解的舊頁面作廢
     }
 
@@ -4315,26 +5837,29 @@ impl App {
             let index = res.index;
             let slot = match res.frames {
                 Ok(frames) if !frames.is_empty() => {
-                    let frames: Vec<(egui::TextureHandle, Duration)> = frames
+                    let frames: Vec<(PageTexture, Duration)> = frames
                         .into_iter()
                         .enumerate()
-                        .map(|(n, (img, delay))| {
-                            let tex = ctx.load_texture(
-                                format!("page{index}-{n}"),
-                                img,
-                                egui::TextureOptions::LINEAR,
-                            );
-                            (tex, delay)
+                        .map(|(n, (tiled, delay))| {
+                            let tiles = tiled
+                                .tiles
+                                .into_iter()
+                                .enumerate()
+                                .map(|(t, (img, rect))| {
+                                    let tex = ctx.load_texture(
+                                        format!("page{index}-{n}-{t}"),
+                                        img,
+                                        egui::TextureOptions::LINEAR,
+                                    );
+                                    (tex, rect)
+                                })
+                                .collect();
+                            let size = egui::vec2(tiled.size[0] as f32, tiled.size[1] as f32);
+                            (PageTexture { size, tiles }, delay)
                         })
                         .collect();
                     let duration = frames.iter().map(|(_, delay)| *delay).sum();
-                    let bytes: usize = frames
-                        .iter()
-                        .map(|(t, _)| {
-                            let sz = t.size();
-                            sz[0] * sz[1] * 4
-                        })
-                        .sum();
+                    let bytes: usize = frames.iter().map(|(t, _)| t.bytes()).sum();
                     Slot::Ready(PageImage {
                         frames,
                         duration,
@@ -4344,6 +5869,10 @@ impl App {
                 Ok(_) => Slot::Failed("沒有可顯示的畫格".to_string()),
                 Err(e) => Slot::Failed(e),
             };
+            if matches!(slot, Slot::Failed(_)) {
+                let tries = self.failed_info.get(&index).map_or(0, |(_, n)| *n);
+                self.failed_info.insert(index, (Instant::now(), tries));
+            }
             self.cache.insert(index, slot);
         }
         ctx.request_repaint(); // 還有沒處理完的，下一幀繼續
@@ -4351,8 +5880,22 @@ impl App {
 
     /// 要求載入某一頁：讀檔與解碼都在背景執行緒進行
     fn request_page(&mut self, i: usize) {
-        if self.cache.contains_key(&i) {
-            return;
+        match self.cache.get(&i) {
+            Some(Slot::Failed(_)) => {
+                // 讀取失敗（例如檔案剛好被別的程式暫時鎖住）：過 2 秒自動重試，最多重試 2 次
+                let retry = self.failed_info.get(&i).is_some_and(|(at, tries)| {
+                    *tries < 2 && at.elapsed() >= Duration::from_secs(2)
+                });
+                if !retry {
+                    return;
+                }
+                if let Some(info) = self.failed_info.get_mut(&i) {
+                    info.1 += 1;
+                }
+                self.cache.remove(&i);
+            }
+            Some(_) => return,
+            None => {}
         }
         let gen = self.page_gen.load(SeqCst);
         let slot = match self.book.as_ref() {
@@ -4402,50 +5945,57 @@ impl App {
         }
 
         // 普通資料夾：影片會切斷圖片配對；壓縮檔與 PDF 繼續使用一般連續配對。
-        if let Some(Book::Folder { files }) = &self.book {
-            let files = files.clone();
-            let selected = files[requested].clone();
-            let media = self.folder_media.clone();
-            if let Some(media_pos) = media.iter().position(|entry| entry.path == selected) {
-                let mut run_start = media_pos;
-                while run_start > 0 && media[run_start - 1].kind == EntryKind::Image {
-                    run_start -= 1;
-                }
-                let mut run_end = media_pos + 1;
-                while run_end < media.len() && media[run_end].kind == EntryKind::Image {
-                    run_end += 1;
-                }
-                let offset = media_pos - run_start;
-                let cover_is_alone = self.cover_alone && run_start == 0;
-                let group_start = if cover_is_alone {
-                    if offset == 0 {
-                        run_start
-                    } else {
-                        run_start + 1 + ((offset - 1) / 2) * 2
-                    }
-                } else {
-                    run_start + (offset / 2) * 2
-                };
-                let group_size = if cover_is_alone && group_start == run_start {
-                    1
-                } else {
-                    2
-                };
-                let group_end = (group_start + group_size).min(run_end);
-                let mut pages = Vec::new();
-                for entry in &media[group_start..group_end] {
-                    if let Some(index) = files.iter().position(|path| path == &entry.path) {
-                        pages.push(index);
-                    }
-                }
-                if !pages.is_empty() {
-                    self.page = pages[0];
-                    for &i in &pages {
-                        self.request_page(i);
-                    }
-                    return pages;
-                }
+        // 只借用清單來計算，不再每一幀複製整份檔案清單。
+        let folder_pages: Option<Vec<usize>> = match &self.book {
+            Some(Book::Folder { files }) => {
+                let media = &self.folder_media;
+                let selected = &files[requested];
+                media
+                    .iter()
+                    .position(|entry| &entry.path == selected)
+                    .and_then(|media_pos| {
+                        let mut run_start = media_pos;
+                        while run_start > 0 && media[run_start - 1].kind == EntryKind::Image {
+                            run_start -= 1;
+                        }
+                        let mut run_end = media_pos + 1;
+                        while run_end < media.len() && media[run_end].kind == EntryKind::Image {
+                            run_end += 1;
+                        }
+                        let offset = media_pos - run_start;
+                        let cover_is_alone = self.cover_alone && run_start == 0;
+                        let group_start = if cover_is_alone {
+                            if offset == 0 {
+                                run_start
+                            } else {
+                                run_start + 1 + ((offset - 1) / 2) * 2
+                            }
+                        } else {
+                            run_start + (offset / 2) * 2
+                        };
+                        let group_size = if cover_is_alone && group_start == run_start {
+                            1
+                        } else {
+                            2
+                        };
+                        let group_end = (group_start + group_size).min(run_end);
+                        let mut pages = Vec::new();
+                        for entry in &media[group_start..group_end] {
+                            if let Some(index) = files.iter().position(|path| path == &entry.path) {
+                                pages.push(index);
+                            }
+                        }
+                        (!pages.is_empty()).then_some(pages)
+                    })
             }
+            _ => None,
+        };
+        if let Some(pages) = folder_pages {
+            self.page = pages[0];
+            for &i in &pages {
+                self.request_page(i);
+            }
+            return pages;
         }
 
         let pages = reader_layout::group_pages(requested, len, true, self.cover_alone);
@@ -4456,10 +6006,25 @@ impl App {
         pages
     }
 
+    /// 資料夾閱讀時，第 `index` 頁對應的檔案路徑
+    fn folder_file_at(&self, index: usize) -> Option<PathBuf> {
+        match &self.book {
+            Some(Book::Folder { files }) => files.get(index).cloned(),
+            _ => None,
+        }
+    }
+
+    /// 資料夾閱讀時，某個檔案路徑對應的頁碼
+    fn folder_index_of(&self, path: &Path) -> Option<usize> {
+        match &self.book {
+            Some(Book::Folder { files }) => files.iter().position(|p| p == path),
+            _ => None,
+        }
+    }
+
     fn go_next(&mut self, ctx: &egui::Context) {
-        if let (Some(Book::Folder { files }), Some(dir)) = (&self.book, self.book_path.clone()) {
-            let files = files.clone();
-            let current = files.get(self.page).cloned();
+        if matches!(self.book, Some(Book::Folder { .. })) && self.book_path.is_some() {
+            let current = self.folder_file_at(self.page);
             if let Some(current) = current {
                 let pos = self
                     .folder_media
@@ -4469,8 +6034,7 @@ impl App {
                     let current_group = self.visible_pages(ctx);
                     let last_path = current_group
                         .last()
-                        .and_then(|i| files.get(*i))
-                        .cloned()
+                        .and_then(|i| self.folder_file_at(*i))
                         .unwrap_or(current);
                     let last_pos = self
                         .folder_media
@@ -4481,15 +6045,13 @@ impl App {
                         if next.kind == EntryKind::Video {
                             self.folder_media_pos = Some(last_pos + 1);
                             self.open_video(next.path);
-                        } else if let Some(index) = files.iter().position(|path| path == &next.path)
-                        {
+                        } else if let Some(index) = self.folder_index_of(&next.path) {
                             self.page = index;
                         }
                         return;
                     }
                 }
             }
-            let _ = dir;
         }
         let n = self.visible_pages(ctx).len().max(1);
         if self.page + n < self.book_len() {
@@ -4515,9 +6077,8 @@ impl App {
     }
 
     fn go_prev(&mut self, ctx: &egui::Context) {
-        if let (Some(Book::Folder { files }), Some(_dir)) = (&self.book, self.book_path.clone()) {
-            let files = files.clone();
-            let current = files.get(self.page).cloned();
+        if matches!(self.book, Some(Book::Folder { .. })) && self.book_path.is_some() {
+            let current = self.folder_file_at(self.page);
             if let Some(current) = current {
                 if let Some(pos) = self
                     .folder_media
@@ -4527,8 +6088,7 @@ impl App {
                     let current_group = self.visible_pages(ctx);
                     let first_path = current_group
                         .first()
-                        .and_then(|i| files.get(*i))
-                        .cloned()
+                        .and_then(|i| self.folder_file_at(*i))
                         .unwrap_or(current);
                     let first_pos = self
                         .folder_media
@@ -4540,8 +6100,7 @@ impl App {
                         if prev.kind == EntryKind::Video {
                             self.folder_media_pos = Some(first_pos - 1);
                             self.open_video(prev.path);
-                        } else if let Some(index) = files.iter().position(|path| path == &prev.path)
-                        {
+                        } else if let Some(index) = self.folder_index_of(&prev.path) {
                             self.page = index;
                         }
                         return;
@@ -4578,7 +6137,7 @@ impl App {
             };
             let mut dirs: Vec<(String, SystemTime, PathBuf)> = rd
                 .flatten()
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !is_hidden(e))
+                .filter(|e| entry_is_dir(e) && !is_hidden(e))
                 .map(|e| {
                     let modified = e
                         .metadata()
@@ -4728,6 +6287,8 @@ impl App {
     // ── 右側：縮圖瀏覽 ──
 
     fn thumbs_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+        let lang = self.state.language;
+        let can_paste = self.file_clipboard.is_some() && self.browse_dir.is_some();
         let dir_text = self
             .browse_dir
             .as_ref()
@@ -4743,11 +6304,13 @@ impl App {
         ui.separator();
 
         if self.entries.is_empty() {
+            let message = if self.browse_scan.is_some() {
+                "正在讀取資料夾…"
+            } else {
+                "這個資料夾裡沒有支援的圖片或壓縮檔"
+            };
             ui.centered_and_justified(|ui| {
-                ui.label(tr(
-                    self.state.language,
-                    "這個資料夾裡沒有支援的圖片或壓縮檔",
-                ));
+                ui.label(tr(self.state.language, message));
             });
             return;
         }
@@ -4893,6 +6456,12 @@ impl App {
                             Self::paint_thumbnail_label(&painter, label_rect, &label, kind, false);
                         }
 
+                        if resp.secondary_clicked() {
+                            self.selected_thumb = Some(idx);
+                        }
+                        resp.context_menu(|ui| {
+                            file_context_menu(ui, lang, can_paste, &path, actions);
+                        });
                         let clicked = resp.clicked();
                         let dbl = resp.double_clicked();
                         let entry = &self.entries[idx];
@@ -5197,14 +6766,17 @@ impl App {
             .and_then(|d| d.parent().map(|p| p.to_path_buf()));
         let has_parent = parent.is_some();
         let offset = has_parent as usize;
+        let lang = self.state.language;
+        let can_paste = self.file_clipboard.is_some() && self.browse_dir.is_some();
+        // 右鍵選單只在預覽模式（沒有開啟任何檔案）提供，避免對正在看的檔案動手
+        let list_menu =
+            self.book.is_none() && self.video_player.is_none() && self.loading.is_none();
         let query = self.search_query.trim().to_lowercase();
         let filtered: Vec<usize> = self
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| {
-                (query.is_empty() || e.name.to_lowercase().contains(&query)).then_some(i)
-            })
+            .filter_map(|(i, e)| (query.is_empty() || e.name_lower.contains(&query)).then_some(i))
             .collect();
         let total = filtered.len() + offset;
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
@@ -5263,6 +6835,11 @@ impl App {
                     let resp = ui.selectable_label(selected, display_name(&e.name));
                     clicked = resp.clicked();
                     double_clicked = resp.double_clicked();
+                    if list_menu {
+                        resp.context_menu(|ui| {
+                            file_context_menu(ui, lang, can_paste, &e.path, actions);
+                        });
+                    }
                     let _ = resp.on_hover_ui(|ui| {
                         ui.label(format_entry_info(e));
                     });
@@ -5288,27 +6865,32 @@ impl App {
     fn archive_list_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
         let n = self.book_len();
         let query = self.search_query.trim().to_lowercase();
-        let filtered: Vec<usize> = if query.is_empty() {
-            // 沒有搜尋條件：不必比對檔名（壓縮檔可能有上萬張，每一幀都複製字串、轉小寫比對很浪費）
-            (0..n).collect()
-        } else {
-            let book_id = self.page_gen.load(SeqCst);
-            let cached = match &self.archive_filter {
-                Some((q, g, v)) if *g == book_id && *q == query => Some(v.clone()),
-                _ => None,
-            };
-            match cached {
-                Some(v) => v,
-                None => {
-                    let found: Vec<usize> = match self.book.as_ref() {
+        // 結果用 Arc 共用並快取：沒有換書、沒有改搜尋字就直接沿用，不必每一幀重算或複製
+        let book_id = self.page_gen.load(SeqCst);
+        let cached = match &self.archive_filter {
+            Some((q, g, v))
+                if *g == book_id && *q == query && (!query.is_empty() || v.len() == n) =>
+            {
+                Some(Arc::clone(v))
+            }
+            _ => None,
+        };
+        let filtered: Arc<Vec<usize>> = match cached {
+            Some(v) => v,
+            None => {
+                let found: Vec<usize> = if query.is_empty() {
+                    (0..n).collect()
+                } else {
+                    match self.book.as_ref() {
                         Some(b) => (0..n)
                             .filter(|&i| b.name(i).to_lowercase().contains(&query))
                             .collect(),
                         None => Vec::new(),
-                    };
-                    self.archive_filter = Some((query.clone(), book_id, found.clone()));
-                    found
-                }
+                    }
+                };
+                let shared = Arc::new(found);
+                self.archive_filter = Some((query.clone(), book_id, Arc::clone(&shared)));
+                shared
             }
         };
         let total = filtered.len() + 1; // 第 0 列是「..」
@@ -5371,7 +6953,7 @@ struct PagePaintOptions {
 fn paint_pages(
     painter: &egui::Painter,
     area: egui::Rect,
-    pages: &[(egui::TextureId, egui::Vec2)],
+    pages: &[(PageTexture, egui::Vec2)],
     options: PagePaintOptions,
 ) {
     let PagePaintOptions {
@@ -5389,7 +6971,6 @@ fn paint_pages(
     };
     let total_w = content_w + blank_w;
     let mut x = area.center().x - total_w / 2.0;
-    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
 
     if cover_blank && first_page_right {
         if let Some((_, size)) = pages.first() {
@@ -5403,11 +6984,12 @@ fn paint_pages(
         x += blank_w;
     }
 
-    for (id, size) in pages {
+    for (texture, size) in pages {
         let sz = *size * s;
         let y = area.center().y - sz.y / 2.0;
         let rect = egui::Rect::from_min_size(egui::pos2(x, y), sz);
-        painter.image(*id, rect, uv, egui::Color32::WHITE);
+        let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, texture.size);
+        paint_texture_region(painter, texture, whole, rect);
         if magnifier {
             if let Some(pos) = pointer.filter(|p| rect.contains(*p)) {
                 let lens_size = egui::vec2(190.0, 150.0);
@@ -5418,8 +7000,12 @@ fn paint_pages(
                 let vh = (lens.height() / (rect.height() * factor)).min(1.0);
                 let u = ((pos.x - rect.left()) / rect.width() - uw * 0.5).clamp(0.0, 1.0 - uw);
                 let v = ((pos.y - rect.top()) / rect.height() - vh * 0.5).clamp(0.0, 1.0 - vh);
-                let crop = egui::Rect::from_min_size(egui::pos2(u, v), egui::vec2(uw, vh));
-                painter.image(*id, lens, crop, egui::Color32::WHITE);
+                // 放大的範圍換成整張圖的像素座標，長條圖跨越多張貼圖時也能正確拼出來
+                let crop = egui::Rect::from_min_size(
+                    egui::pos2(u * texture.size.x, v * texture.size.y),
+                    egui::vec2(uw * texture.size.x, vh * texture.size.y),
+                );
+                paint_texture_region(painter, texture, crop, lens);
                 painter.rect_stroke(
                     lens,
                     2.0,
@@ -5443,7 +7029,14 @@ fn paint_pages(
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // 設定是在背景執行緒寫入的，離開前要等它寫完
+        flush_state_writes();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_drive_roots(ctx);
+        self.poll_browse_scan();
         self.poll_loading(ctx);
         self.poll_thumbs(ctx);
         self.poll_pages(ctx);
@@ -5462,19 +7055,24 @@ impl eframe::App for App {
         let typing_in_text = ctx.memory(|m| {
             m.has_focus(egui::Id::new(SEARCH_BOX_ID)) || m.has_focus(egui::Id::new(INTERVAL_BOX_ID))
         });
+        // 刪除確認視窗開著的時候，其他快速鍵都先停用（按 Esc 由視窗自己處理）
+        let dialog_open = self.pending_delete.is_some();
         let key = |k: egui::Key| {
-            (!typing_in_text || shortcut_allowed_while_typing(k)) && ctx.input(|i| i.key_pressed(k))
+            !dialog_open
+                && (!typing_in_text || shortcut_allowed_while_typing(k))
+                && ctx.input(|i| i.key_pressed(k))
         };
         // 單純的方向鍵（沒有按 Ctrl / Cmd）：Ctrl+← / → 是「切換上一個 / 下一個」，不能同時翻頁或快退
         let plain_key = |k: egui::Key| {
-            (!typing_in_text || shortcut_allowed_while_typing(k))
+            !dialog_open
+                && (!typing_in_text || shortcut_allowed_while_typing(k))
                 && ctx.input(|i| i.key_pressed(k) && !(i.modifiers.ctrl || i.modifiers.command))
         };
         // Ctrl+←：上一個檔案 / 資料夾 / 影片；Ctrl+→：下一個。
         // macOS 上也接受 Cmd（Ctrl+←/→ 預設會被系統拿去切換桌面空間）。
         // 只在按下的瞬間觸發，按住不放（自動重複）不會連續跳過好幾個。
         // 正在打字時，Ctrl+←/→ 是游標移動，不要拿來切換。
-        let ctrl_nav: Option<u8> = if typing_in_text || self.loading.is_some() {
+        let ctrl_nav: Option<u8> = if typing_in_text || dialog_open || self.loading.is_some() {
             None
         } else {
             ctx.input(|i| {
@@ -5509,10 +7107,64 @@ impl eframe::App for App {
             }
         }
 
+        // Delete：閱讀模式刪除目前的圖片或影片（會先跳出確認視窗）
+        if key(egui::Key::Delete) && !browsing && self.loading.is_none() {
+            self.request_reading_delete();
+        }
+
+        // 預覽模式的檔案快速鍵：Delete 刪除、Ctrl+X 剪下、Ctrl+C 複製、Ctrl+V 貼上（macOS 用 Cmd）。
+        // Ctrl／Cmd 加 C、X、V 在 egui 裡不會變成一般按鍵，而是 Copy／Cut／Paste 事件。
+        if browsing && !typing_in_text && !dialog_open {
+            let (copy_event, cut_event, paste_text) = ctx.input(|i| {
+                let mut copy_event = false;
+                let mut cut_event = false;
+                let mut paste_text: Option<String> = None;
+                for event in &i.events {
+                    match event {
+                        egui::Event::Copy => copy_event = true,
+                        egui::Event::Cut => cut_event = true,
+                        egui::Event::Paste(text) => paste_text = Some(text.clone()),
+                        _ => {}
+                    }
+                }
+                (copy_event, cut_event, paste_text)
+            });
+            let selected_path = self
+                .selected_thumb
+                .and_then(|i| self.entries.get(i))
+                .map(|e| e.path.clone());
+            // macOS 的 Delete 鍵其實是 Backspace，「移到垃圾桶」的慣用快速鍵是 Cmd+Backspace
+            let mac_delete = cfg!(target_os = "macos")
+                && ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.command);
+            if key(egui::Key::Delete) || mac_delete {
+                if let Some(path) = selected_path.clone() {
+                    self.request_delete(path, false);
+                }
+            }
+            if cut_event {
+                if let Some(path) = selected_path.clone() {
+                    self.clip_path(ctx, path, ClipMode::Cut);
+                }
+            }
+            if copy_event {
+                if let Some(path) = selected_path {
+                    self.clip_path(ctx, path, ClipMode::Copy);
+                }
+            }
+            // 只有在剪貼簿文字就是我們放進去的那一份時才貼上，避免使用者在別處複製了文字之後誤貼
+            if let Some(text) = paste_text {
+                if self.clipboard_matches(&text) {
+                    self.paste_clipboard();
+                }
+            }
+        }
+
         // Backspace：正在看圖 / 壓縮檔 / 資料夾 → 關閉並回到縮圖；
         // 已經在縮圖瀏覽 → 回到上一層資料夾
         let mut go_up = false;
-        if key(egui::Key::Backspace) {
+        // macOS 的 Cmd+Backspace 是「移到垃圾桶」，上面已經處理過，這裡不要再當成「上一層」
+        let plain_backspace = !ctx.input(|i| i.modifiers.command);
+        if key(egui::Key::Backspace) && plain_backspace {
             if self.book.is_some() || self.video_player.is_some() || self.loading.is_some() {
                 close_requested = true;
             } else if browsing {
@@ -5604,15 +7256,16 @@ impl eframe::App for App {
                     .video_seek_repeat
                     .is_some_and(|(k, due)| k == seek_key && now >= due);
                 if pressed || repeat {
-                    self.seek_video_by(if seek_key == egui::Key::ArrowLeft {
-                        -1000
-                    } else {
-                        1000
-                    });
+                    let backward = seek_key == egui::Key::ArrowLeft;
+                    // 輕按一下一律精準 seek；按住快速倒退時改用近似 seek（只跳關鍵幀，
+                    // 否則每一步都要從關鍵幀重新解碼到目標），放開後再精準對位。
+                    // 按住快進則因為解碼器已在附近，直接往前解碼就很快，維持精準 seek。
+                    self.seek_video_by(if backward { -1000 } else { 1000 }, repeat && backward);
                     self.video_seek_repeat = Some((seek_key, now + Duration::from_millis(110)));
                 }
             } else {
                 self.video_seek_repeat = None;
+                self.finish_video_hold_seek();
             }
             if key(egui::Key::ArrowUp) {
                 self.adjust_video_volume(0.05);
@@ -5708,7 +7361,7 @@ impl eframe::App for App {
         } else {
             vis.clone()
         };
-        let mut imgs: Vec<(egui::TextureId, egui::Vec2)> = Vec::new();
+        let mut imgs: Vec<(PageTexture, egui::Vec2)> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         // 換頁時，GIF 動畫從頭開始播
         if self.page != self.anim_page {
@@ -5733,7 +7386,7 @@ impl eframe::App for App {
                 Some(Slot::Ready(p)) => {
                     let looping = !matches!(self.playback, Playback::Forward | Playback::Reverse);
                     let (tex, next) = p.frame_at(self.anim_start.elapsed(), looping);
-                    imgs.push((tex.id(), tex.size_vec2()));
+                    imgs.push((tex.clone(), tex.size));
                     if let Some(d) = next {
                         repaint_in = Some(match repaint_in {
                             Some(x) if x < d => x,
@@ -5751,9 +7404,13 @@ impl eframe::App for App {
         if let Some(d) = repaint_in {
             ctx.request_repaint_after(d.max(Duration::from_millis(5)));
         }
+        if !errors.is_empty() {
+            // 顯示著讀取失敗的頁面：稍後再看一次，讓自動重試有機會執行
+            ctx.request_repaint_after(Duration::from_millis(2100));
+        }
         // 還有頁面在背景解碼：先繼續顯示上一個畫面，避免空白或閃爍
         if pending && errors.is_empty() {
-            imgs = self.last_view.iter().map(|(t, sz)| (t.id(), *sz)).collect();
+            imgs = self.last_view.clone();
         } else if errors.is_empty() && !imgs.is_empty() {
             let elapsed = self.anim_start.elapsed();
             self.last_view = order
@@ -5763,7 +7420,7 @@ impl eframe::App for App {
                         let looping =
                             !matches!(self.playback, Playback::Forward | Playback::Reverse);
                         let (tex, _) = p.frame_at(elapsed, looping);
-                        Some((tex.clone(), tex.size_vec2()))
+                        Some((tex.clone(), tex.size))
                     }
                     _ => None,
                 })
@@ -5892,6 +7549,7 @@ impl eframe::App for App {
         }
         let mut actions: Vec<UiAction> = Vec::new();
         let language_before_menu = self.state.language;
+        let theme_before_menu = self.state.theme;
         let lang = self.state.language;
 
         if !self.fullscreen {
@@ -5899,8 +7557,8 @@ impl eframe::App for App {
             egui::TopBottomPanel::top("menu").show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
                     ui.menu_button(tr(lang, "檔案"), |ui| {
-                        ui.set_min_width(260.0);
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.set_min_width(260.0);
                         if ui.button(tr(lang, "開啟檔案…  (Ctrl+O)")).clicked() {
                             want_open_file = true;
                             ui.close_menu();
@@ -5940,8 +7598,8 @@ impl eframe::App for App {
                         }
                     });
                     ui.menu_button(tr(lang, "檢視"), |ui| {
-                        ui.set_min_width(190.0);
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.set_min_width(190.0);
                         if ui
                             .checkbox(&mut self.show_sidebar, tr(lang, "顯示側邊欄"))
                             .changed()
@@ -5964,6 +7622,7 @@ impl eframe::App for App {
                         }
                     });
                     ui.menu_button(tr(lang, "自動播放"), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         if ui.button(tr(lang, "播放")).clicked() {
                             self.start_playback(false);
                             ui.close_menu();
@@ -5985,6 +7644,7 @@ impl eframe::App for App {
                         }
                     });
                     ui.menu_button(tr(lang, "排序"), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.set_min_width(180.0);
                         ui.radio_value(&mut self.sort.key, SortKey::Name, tr(lang, "依檔名"));
                         ui.radio_value(&mut self.sort.key, SortKey::Type, tr(lang, "依類型"));
@@ -5999,6 +7659,7 @@ impl eframe::App for App {
                         ui.radio_value(&mut self.sort.asc, false, tr(lang, "遞減"));
                     });
                     ui.menu_button(tr(lang, "語言"), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.set_min_width(140.0);
                         let names = lang.language_names();
                         ui.radio_value(
@@ -6014,7 +7675,19 @@ impl eframe::App for App {
                         ui.radio_value(&mut self.state.language, Language::English, names[2]);
                         ui.radio_value(&mut self.state.language, Language::Japanese, names[3]);
                     });
+                    ui.menu_button(tr(lang, "佈景主題"), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.set_min_width(120.0);
+                        ui.radio_value(&mut self.state.theme, ThemeChoice::Light, tr(lang, "淺色"));
+                        ui.radio_value(&mut self.state.theme, ThemeChoice::Dark, tr(lang, "深色"));
+                        ui.radio_value(
+                            &mut self.state.theme,
+                            ThemeChoice::System,
+                            tr(lang, "隨系統"),
+                        );
+                    });
                     ui.menu_button(tr(lang, "說明"), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         if ui.button(tr(lang, "關於 RY MangaReader")).clicked() {
                             self.about_open = true;
                             ui.close_menu();
@@ -6022,7 +7695,11 @@ impl eframe::App for App {
                     });
                 });
             });
-            if language_before_menu != self.state.language {
+            if theme_before_menu != self.state.theme {
+                apply_theme_choice(ctx, self.state.theme);
+                self.state.save();
+            } else if language_before_menu != self.state.language {
+                set_name_encoding_hint(self.state.language);
                 self.state.save();
             }
 
@@ -6352,10 +8029,15 @@ impl eframe::App for App {
         let mut nav: Option<Nav> = None;
 
         let mut video_panicked = false; // [video-safety]
+                                        // 中央區域底色：淺色沿用原本的 12／24，深色（近黑色）用 0／10
+        let center_gray = match (ctx.theme() == egui::Theme::Dark, browsing) {
+            (true, true) => 0,
+            (true, false) => 10,
+            (false, true) => 12,
+            (false, false) => 24,
+        };
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none().fill(egui::Color32::from_gray(if browsing { 12 } else { 24 })),
-            )
+            .frame(egui::Frame::none().fill(egui::Color32::from_gray(center_gray)))
             .show(ctx, |ui| {
                 if browsing {
                     self.thumbs_ui(ui, &mut actions);
@@ -6437,7 +8119,8 @@ impl eframe::App for App {
                 };
 
                 if fit == Fit::Window {
-                    let (rect, _) = ui.allocate_exact_size(panel.size(), egui::Sense::click());
+                    let (rect, page_response) =
+                        ui.allocate_exact_size(panel.size(), egui::Sense::click());
                     paint_pages(
                         ui.painter(),
                         rect,
@@ -6450,24 +8133,15 @@ impl eframe::App for App {
                             pointer: ctx.input(|i| i.pointer.latest_pos()),
                         },
                     );
-                    let (pos, left, middle, right) = ctx.input(|i| {
-                        (
-                            i.pointer.latest_pos(),
-                            i.pointer.button_clicked(egui::PointerButton::Primary),
-                            i.pointer.button_clicked(egui::PointerButton::Middle),
-                            i.pointer.button_clicked(egui::PointerButton::Secondary),
-                        )
-                    });
-                    if pos.is_some_and(|p| panel.contains(p) && rect.contains(p)) {
-                        if left {
-                            nav = Some(Nav::Right);
-                        }
-                        if right {
-                            nav = Some(Nav::Left);
-                        }
-                        if middle {
-                            toggle_magnifier = true;
-                        }
+                    // 用這個區域自己的 response 判斷點擊：上面蓋著選單 / 視窗時不會被當成點到頁面
+                    if page_response.clicked() {
+                        nav = Some(Nav::Right);
+                    }
+                    if page_response.secondary_clicked() {
+                        nav = Some(Nav::Left);
+                    }
+                    if page_response.middle_clicked() {
+                        toggle_magnifier = true;
                     }
                 } else {
                     let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
@@ -6480,7 +8154,8 @@ impl eframe::App for App {
                             (total_w * scale).max(panel.width()),
                             (max_h * scale).max(panel.height()),
                         );
-                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
+                        let (rect, page_response) =
+                            ui.allocate_exact_size(size, egui::Sense::click());
                         paint_pages(
                             ui.painter(),
                             rect,
@@ -6493,24 +8168,14 @@ impl eframe::App for App {
                                 pointer: ctx.input(|i| i.pointer.latest_pos()),
                             },
                         );
-                        let (pos, left, middle, right) = ctx.input(|i| {
-                            (
-                                i.pointer.latest_pos(),
-                                i.pointer.button_clicked(egui::PointerButton::Primary),
-                                i.pointer.button_clicked(egui::PointerButton::Middle),
-                                i.pointer.button_clicked(egui::PointerButton::Secondary),
-                            )
-                        });
-                        if pos.is_some_and(|p| panel.contains(p) && rect.contains(p)) {
-                            if left {
-                                nav = Some(Nav::Right);
-                            }
-                            if right {
-                                nav = Some(Nav::Left);
-                            }
-                            if middle {
-                                toggle_magnifier = true;
-                            }
+                        if page_response.clicked() {
+                            nav = Some(Nav::Right);
+                        }
+                        if page_response.secondary_clicked() {
+                            nav = Some(Nav::Left);
+                        }
+                        if page_response.middle_clicked() {
+                            toggle_magnifier = true;
                         }
                     });
                     restore_ui_style(ui, previous_style);
@@ -6521,6 +8186,10 @@ impl eframe::App for App {
         for a in actions {
             match a {
                 UiAction::Open(p) => self.open_entry(p),
+                UiAction::Delete(p) => self.request_delete(p, false),
+                UiAction::Cut(p) => self.clip_path(ctx, p, ClipMode::Cut),
+                UiAction::Copy(p) => self.clip_path(ctx, p, ClipMode::Copy),
+                UiAction::Paste => self.paste_clipboard(),
                 UiAction::Browse(d) => self.browse_to(d),
                 UiAction::CloseBook => self.close_book(),
                 UiAction::GotoPage(i) => {
@@ -6531,6 +8200,9 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
+
+        // 刪除確認視窗
+        self.delete_dialog_ui(ctx);
 
         if toggle_magnifier {
             self.magnifier_active = !self.magnifier_active;
@@ -6787,8 +8459,531 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             setup_fonts(&cc.egui_ctx);
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            install_theme_visuals(&cc.egui_ctx);
             Ok(Box::new(App::new(arg, cc.egui_ctx.clone())))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, kind: EntryKind, size: u64, modified_secs: u64) -> FileEntry {
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        FileEntry {
+            path: PathBuf::from(name),
+            name: name.to_string(),
+            name_lower: name.to_lowercase(),
+            ext: if kind == EntryKind::Folder {
+                String::new()
+            } else {
+                ext
+            },
+            modified: UNIX_EPOCH + Duration::from_secs(modified_secs),
+            size,
+            kind,
+        }
+    }
+
+    fn names(entries: &[FileEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn natural_cmp_orders_numbers_by_value() {
+        assert_eq!(natural_cmp("page2", "page10"), Ordering::Less);
+        assert_eq!(natural_cmp("page10", "page2"), Ordering::Greater);
+        assert_eq!(natural_cmp("Page2", "page2"), Ordering::Equal);
+        assert_eq!(natural_cmp("a01", "a1"), Ordering::Equal);
+        assert_eq!(natural_cmp("a", "a1"), Ordering::Less);
+        assert_eq!(natural_cmp("第2話", "第10話"), Ordering::Less);
+        // 超過 u64 的數字也不會溢位
+        assert_eq!(
+            natural_cmp("x99999999999999999999999", "x100000000000000000000000"),
+            Ordering::Less
+        );
+        let mut list = vec!["img10.jpg", "img9.jpg", "IMG1.jpg", "img100.jpg"];
+        list.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(list, ["IMG1.jpg", "img9.jpg", "img10.jpg", "img100.jpg"]);
+    }
+
+    #[test]
+    fn legacy_zip_names_detect_encoding() {
+        // 這個測試會讀全域的介面語言偏好，固定成預設值（Big5 優先）
+        NAME_ENCODING_HINT.store(0, AtomicOrdering::Relaxed);
+        let encode = |enc: &'static encoding_rs::Encoding, names: &[&str]| -> Vec<Vec<u8>> {
+            names.iter().map(|n| enc.encode(n).0.into_owned()).collect()
+        };
+        let cases: [(&'static encoding_rs::Encoding, &[&str], LegacyEnc); 3] = [
+            (
+                encoding_rs::BIG5,
+                &["漫畫第01卷/封面.jpg", "漫畫第01卷/第001頁.jpg"],
+                LegacyEnc::Big5,
+            ),
+            (
+                encoding_rs::GBK,
+                &["漫画第01卷/封面.jpg", "漫画第01卷/第001页.jpg"],
+                LegacyEnc::Gbk,
+            ),
+            (
+                encoding_rs::SHIFT_JIS,
+                &["まんが/かばー.jpg", "まんが/ページ001.jpg"],
+                LegacyEnc::ShiftJis,
+            ),
+        ];
+        for (enc, list, expected) in cases {
+            let raws = encode(enc, list);
+            let refs: Vec<&[u8]> = raws.iter().map(|r| r.as_slice()).collect();
+            let detected = detect_legacy_name_encoding(&refs);
+            assert!(detected == expected, "{} 判斷錯誤", enc.name());
+            assert_eq!(decode_name_with(&raws[0], detected), list[0]);
+        }
+        // UTF-8 檔名不受舊式編碼影響
+        assert_eq!(
+            decode_name_with("中文.jpg".as_bytes(), LegacyEnc::ShiftJis),
+            "中文.jpg"
+        );
+    }
+
+    #[test]
+    fn sort_entries_keeps_folders_first() {
+        let mut v = vec![
+            entry("b10.jpg", EntryKind::Image, 30, 3),
+            entry("zeta", EntryKind::Folder, 9999, 1),
+            entry("b2.png", EntryKind::Image, 10, 2),
+            entry("alpha", EntryKind::Folder, 1, 5),
+            entry("a.zip", EntryKind::Archive, 20, 1),
+        ];
+        sort_entries(
+            &mut v,
+            SortSpec {
+                key: SortKey::Name,
+                asc: true,
+            },
+        );
+        assert_eq!(names(&v), ["alpha", "zeta", "a.zip", "b2.png", "b10.jpg"]);
+        sort_entries(
+            &mut v,
+            SortSpec {
+                key: SortKey::Name,
+                asc: false,
+            },
+        );
+        assert_eq!(names(&v), ["zeta", "alpha", "b10.jpg", "b2.png", "a.zip"]);
+        // 大小排序：資料夾的 metadata 長度沒有意義，資料夾仍依名稱
+        sort_entries(
+            &mut v,
+            SortSpec {
+                key: SortKey::Size,
+                asc: true,
+            },
+        );
+        assert_eq!(names(&v), ["alpha", "zeta", "b2.png", "a.zip", "b10.jpg"]);
+        sort_entries(
+            &mut v,
+            SortSpec {
+                key: SortKey::Type,
+                asc: true,
+            },
+        );
+        assert_eq!(names(&v), ["alpha", "zeta", "b10.jpg", "b2.png", "a.zip"]);
+        sort_entries(
+            &mut v,
+            SortSpec {
+                key: SortKey::Modified,
+                asc: true,
+            },
+        );
+        assert_eq!(names(&v), ["zeta", "alpha", "a.zip", "b2.png", "b10.jpg"]);
+    }
+
+    #[test]
+    fn state_round_trips_and_keeps_recent_order() {
+        let mut st = State {
+            last_dir: Some(r"D:\漫畫\作品".to_string()),
+            spread: Some(true),
+            rtl: Some(false),
+            cover_alone: Some(true),
+            fit: Some(Fit::Width),
+            sort_key: Some(SortKey::Size),
+            sort_asc: Some(false),
+            show_sidebar: Some(true),
+            tree_height: Some(240.5),
+            language: Language::Japanese,
+            theme: ThemeChoice::Dark,
+            video_volume: Some(0.35),
+            ..State::default()
+        };
+        st.tree_expanded.insert(r"D:\漫畫".to_string());
+        st.touch_pos(r"D:\a.zip".to_string(), 3);
+        st.touch_pos(r"D:\b.zip".to_string(), 7);
+        st.touch_pos(r"D:\a.zip".to_string(), 4); // 再讀一次，變成最近使用
+
+        let parsed = State::parse(&st.serialize());
+        assert_eq!(parsed.last_dir, st.last_dir);
+        assert_eq!(parsed.spread, Some(true));
+        assert_eq!(parsed.rtl, Some(false));
+        assert_eq!(parsed.cover_alone, Some(true));
+        assert!(parsed.fit == Some(Fit::Width));
+        assert!(parsed.sort_key == Some(SortKey::Size));
+        assert_eq!(parsed.sort_asc, Some(false));
+        assert_eq!(parsed.show_sidebar, Some(true));
+        assert_eq!(parsed.tree_height, Some(240.5));
+        assert!(parsed.language == Language::Japanese);
+        assert!(parsed.theme == ThemeChoice::Dark);
+        assert_eq!(parsed.video_volume, Some(0.35));
+        assert!(parsed.tree_expanded.contains(r"D:\漫畫"));
+        assert_eq!(parsed.pos.get(r"D:\a.zip").map(|p| p.0), Some(4));
+        assert_eq!(parsed.pos.get(r"D:\b.zip").map(|p| p.0), Some(7));
+        let seq = |k: &str| parsed.pos.get(k).map(|p| p.1).unwrap_or(0);
+        assert!(
+            seq(r"D:\a.zip") > seq(r"D:\b.zip"),
+            "最近使用的順序沒有保留"
+        );
+    }
+
+    #[test]
+    fn state_parse_ignores_garbage() {
+        let st = State::parse("fit\tbogus\nvideo_volume\tNaN\ntree_height\tinf\n不是數字\tx\n\n");
+        assert!(st.fit.is_none());
+        assert!(st.video_volume.is_none());
+        assert!(st.tree_height.is_none());
+        assert!(st.pos.is_empty());
+        let st = State::parse("video_volume\t9\n");
+        assert_eq!(st.video_volume, Some(1.0));
+    }
+
+    #[test]
+    fn trim_pos_drops_least_recently_used() {
+        let mut st = State::default();
+        for i in 0..POS_LIMIT + 5 {
+            st.touch_pos(format!("book{i}"), i);
+        }
+        st.touch_pos("book0".to_string(), 0); // 最舊的又被讀了一次
+        st.trim_pos();
+        assert_eq!(st.pos.len(), POS_LIMIT);
+        assert!(st.pos.contains_key("book0"));
+        assert!(!st.pos.contains_key("book1"));
+        assert!(st.pos.contains_key(&format!("book{}", POS_LIMIT + 4)));
+    }
+
+    fn test_cache(dir: &Path) -> ThumbnailDiskCache {
+        ThumbnailDiskCache {
+            directory: dir.join("cache"),
+            lock: Arc::new(Mutex::new(())),
+            generation: Arc::new(AtomicU64::new(0)),
+            tracked_bytes: Arc::new(AtomicU64::new(u64::MAX)),
+        }
+    }
+
+    #[test]
+    fn thumbnail_cache_round_trips_translucent_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src.png");
+        std::fs::write(&source, b"placeholder").unwrap();
+        let cache = test_cache(dir.path());
+        let rgba: Vec<u8> = vec![
+            255, 0, 0, 255, // 不透明
+            0, 255, 0, 128, // 半透明
+            10, 20, 30, 0, // 全透明
+            200, 100, 50, 64,
+        ];
+        let image = egui::ColorImage::from_rgba_unmultiplied([2, 2], &rgba);
+        cache.save(&source, &image, 0);
+        let loaded = cache.load(&source).expect("快取應該讀得回來");
+        assert_eq!(loaded.size, image.size);
+        // 第二次讀取不能再變暗（B-14：重複預乘）
+        assert!(loaded.pixels == image.pixels);
+        let again = cache.load(&source).unwrap();
+        assert!(again.pixels == image.pixels);
+
+        // 世代不符（使用者剛清過快取）時不寫入
+        let other = dir.path().join("other.png");
+        std::fs::write(&other, b"x").unwrap();
+        cache.save(&other, &image, 99);
+        assert!(cache.load(&other).is_none());
+    }
+
+    #[test]
+    fn thumbnail_cache_rejects_corrupt_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.bin");
+        std::fs::write(&path, b"RYTHMB02\x02\0\0\0\x02\0\0\0short").unwrap();
+        assert!(read_thumbnail_cache(&path).is_none());
+        std::fs::write(&path, b"RYTHMB01\x01\0\0\0\x01\0\0\0\0\0\0\0").unwrap();
+        assert!(read_thumbnail_cache(&path).is_none(), "舊版格式要重建");
+        let mut huge = b"RYTHMB02".to_vec();
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&path, &huge).unwrap();
+        assert!(read_thumbnail_cache(&path).is_none());
+    }
+
+    #[test]
+    fn thumbnail_cache_evicts_least_recently_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = SystemTime::now() - Duration::from_secs(10 * 3600);
+        let mut paths = Vec::new();
+        for (i, name) in ["a.bin", "b.bin", "c.bin"].iter().enumerate() {
+            let path = dir.path().join(name);
+            std::fs::write(&path, [0_u8; 100]).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(base + Duration::from_secs(i as u64 * 3600))
+                .unwrap();
+            paths.push(path);
+        }
+        // a 最舊，但剛被讀過：應該改成淘汰 b
+        touch_thumbnail_cache(&paths[0], SystemTime::now());
+        let target = dir.path().join("new.bin");
+        let mut total = 0;
+        assert!(make_room_with_limit(
+            dir.path(),
+            &target,
+            100,
+            300,
+            &mut total
+        ));
+        assert!(paths[0].exists(), "剛用過的不該被刪");
+        assert!(!paths[1].exists(), "最久沒用的應該先刪");
+        assert!(paths[2].exists());
+        assert_eq!(total, 200);
+    }
+
+    #[test]
+    fn long_strips_keep_resolution_and_are_tiled() {
+        let side = MAX_TEXTURE_SIDE;
+        // 一般大小不變
+        assert_eq!(decoded_target_size(1200, 1800), (1200, 1800));
+        // 一般大圖照舊縮到單張貼圖
+        assert_eq!(decoded_target_size(8000, 8000), (side, side));
+        let (w, h) = decoded_target_size(6000, 4000);
+        assert!(w <= side && h <= side);
+        // 條漫：保留原解析度
+        assert_eq!(decoded_target_size(800, 20000), (800, 20000));
+        // 很寬很長的條漫：短邊與總像素都受限
+        let (w, h) = decoded_target_size(5000, 15000);
+        assert!(w <= side);
+        assert!((w as u64) * (h as u64) <= MAX_TILED_PIXELS);
+        assert!(h > side, "長邊仍應保留超過單張貼圖的解析度");
+
+        // 切塊後拼回來要和原圖一模一樣
+        let (w, h) = (3usize, side as usize * 2 + 5);
+        let pixels: Vec<egui::Color32> = (0..w * h)
+            .map(|i| egui::Color32::from_rgb((i % 251) as u8, (i / 251 % 251) as u8, 7))
+            .collect();
+        let tiled = tile_image(egui::ColorImage {
+            size: [w, h],
+            pixels: pixels.clone(),
+        });
+        assert_eq!(tiled.size, [w, h]);
+        assert_eq!(tiled.tiles.len(), 3);
+        let mut rebuilt = vec![egui::Color32::TRANSPARENT; w * h];
+        for (tile, rect) in &tiled.tiles {
+            assert!(tile.size[0] <= side as usize && tile.size[1] <= side as usize);
+            let (x0, y0) = (rect.min.x as usize, rect.min.y as usize);
+            for y in 0..tile.size[1] {
+                for x in 0..tile.size[0] {
+                    rebuilt[(y0 + y) * w + x0 + x] = tile.pixels[y * tile.size[0] + x];
+                }
+            }
+        }
+        assert!(rebuilt == pixels);
+
+        // 小圖只有一塊
+        let small = tile_image(egui::ColorImage::new([10, 10], egui::Color32::WHITE));
+        assert_eq!(small.tiles.len(), 1);
+    }
+
+    #[test]
+    fn decode_long_strip_keeps_full_width() {
+        let img = image::RgbaImage::from_pixel(300, 9000, image::Rgba([1, 2, 3, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let frames = load_page_frames_from_bytes(&png);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0.size, [300, 9000]);
+        assert_eq!(frames[0].0.tiles.len(), 3);
+    }
+
+    fn load_page_frames_from_bytes(bytes: &[u8]) -> Vec<(TiledImage, Duration)> {
+        safe_decode_page(bytes)
+            .unwrap()
+            .into_iter()
+            .map(|(image, delay)| (tile_image(image), delay))
+            .collect()
+    }
+
+    #[test]
+    fn gif_short_delays_become_100ms() {
+        use image::codecs::gif::GifEncoder;
+        use image::{Delay, Frame};
+        let mut gif = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut gif);
+            for (i, ms) in [0_u32, 10, 50].into_iter().enumerate() {
+                let buffer =
+                    image::RgbaImage::from_pixel(4, 4, image::Rgba([i as u8 * 80, 0, 0, 255]));
+                let frame = Frame::from_parts(buffer, 0, 0, Delay::from_numer_denom_ms(ms, 1));
+                encoder.encode_frame(frame).unwrap();
+            }
+        }
+        let frames = decode_gif_frames(&gif).expect("多畫格 GIF");
+        let delays: Vec<u128> = frames.iter().map(|(_, d)| d.as_millis()).collect();
+        assert_eq!(delays, [100, 100, 50]);
+    }
+
+    /// 固定種子的簡易亂數（測試可重現，不需要額外套件）
+    struct XorShift(u64);
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+    }
+
+    /// 對一份有效的檔案做隨機破壞：翻轉位元組、截斷、插入垃圾、改寫檔頭附近的長度欄位
+    fn mutate(rng: &mut XorShift, valid: &[u8]) -> Vec<u8> {
+        let mut data = valid.to_vec();
+        match rng.below(4) {
+            0 => {
+                for _ in 0..1 + rng.below(8) {
+                    let i = rng.below(data.len());
+                    data[i] ^= 1 << rng.below(8);
+                }
+            }
+            1 => data.truncate(rng.below(data.len())),
+            2 => {
+                let at = rng.below(data.len());
+                let junk: Vec<u8> = (0..1 + rng.below(64)).map(|_| rng.next() as u8).collect();
+                data.splice(at..at, junk);
+            }
+            _ => {
+                // 檔頭附近通常是尺寸與長度欄位，改成極端值最容易觸發配置過大或越界
+                let i = rng.below(data.len().min(64));
+                data[i] = [0x00, 0xFF, 0x7F, 0x80][rng.below(4)];
+            }
+        }
+        data
+    }
+
+    fn encode_sample(format: image::ImageFormat) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(24, 17, |x, y| {
+            image::Rgba([(x * 10) as u8, (y * 14) as u8, 90, 200])
+        });
+        let dynamic = if format == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(img).to_rgb8())
+        } else {
+            image::DynamicImage::ImageRgba8(img)
+        };
+        let mut out = Vec::new();
+        dynamic
+            .write_to(&mut std::io::Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    }
+
+    /// 簡易 fuzzing：真正的 cargo-fuzz 需要先把程式拆成 library（T-05），
+    /// 這裡先用固定種子的大量隨機變形檔，確認圖片解碼不會 panic（panic 會被 catch_unwind 擋下，
+    /// 但仍代表解碼器有問題）也不會卡住。
+    #[test]
+    fn mutated_images_never_panic() {
+        let mut samples = vec![
+            encode_sample(image::ImageFormat::Png),
+            encode_sample(image::ImageFormat::Jpeg),
+            encode_sample(image::ImageFormat::Bmp),
+            encode_sample(image::ImageFormat::WebP),
+        ];
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for i in 0..3_u8 {
+                let buffer = image::RgbaImage::from_pixel(8, 8, image::Rgba([i * 70, 20, 30, 255]));
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        buffer,
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(40, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        samples.push(gif);
+        for sample in &samples {
+            assert!(decode_page(sample).is_ok(), "原始樣本應該能解碼");
+        }
+        let mut rng = XorShift(0x5EED_1234_ABCD_0001);
+        for round in 0..400 {
+            let sample = &samples[round % samples.len()];
+            let data = mutate(&mut rng, sample);
+            let result = std::panic::catch_unwind(|| decode_page(&data));
+            assert!(result.is_ok(), "第 {round} 個變形檔讓解碼器 panic");
+        }
+    }
+
+    /// ZIP 在畫面執行緒直接開啟（沒有 catch_unwind），變形的 ZIP 絕對不能讓程式 panic
+    #[test]
+    fn mutated_zips_never_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip_bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            let png = encode_sample(image::ImageFormat::Png);
+            for name in ["p10.png", "p2.png", "封面.png"] {
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(&png).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let spec = SortSpec {
+            key: SortKey::Name,
+            asc: true,
+        };
+        let path = dir.path().join("book.zip");
+        std::fs::write(&path, &zip_bytes).unwrap();
+        let (mut book, _, _) = Book::open(&path, spec).expect("原始 ZIP 應該能開");
+        assert_eq!(book.len(), 3);
+        assert_eq!(book.name(0), "p2.png");
+        assert!(decode_page(&book.read(0).unwrap()).is_ok());
+
+        let mut rng = XorShift(0x2109_5EED_0000_00F1);
+        for round in 0..300 {
+            let data = mutate(&mut rng, &zip_bytes);
+            std::fs::write(&path, &data).unwrap();
+            let result = std::panic::catch_unwind(|| {
+                if let Ok((mut book, _, _)) = Book::open(&path, spec) {
+                    for i in 0..book.len() {
+                        if let Ok(bytes) = book.read(i) {
+                            let _ = decode_page(&bytes);
+                        }
+                    }
+                }
+            });
+            assert!(result.is_ok(), "第 {round} 個變形 ZIP 造成 panic");
+        }
+    }
+
+    #[test]
+    fn corrupt_images_fail_without_panicking() {
+        assert!(safe_decode_page(b"").is_err());
+        assert!(safe_decode_page(b"GIF89a\x01\x00\x01\x00garbage").is_err());
+        assert!(safe_decode_page(b"\x89PNG\r\n\x1a\nnot really").is_err());
+        assert!(safe_decode_page(b"RIFF\0\0\0\0WEBPVP8 ").is_err());
+    }
 }

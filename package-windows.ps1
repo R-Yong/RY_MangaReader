@@ -82,4 +82,27 @@ if ($config -match '--enable-gpl|--enable-nonfree|--enable-version3') {
     Write-Warning "FFmpeg configure contains gpl/nonfree/version3: $config"
 }
 
+# 建置組態佐證：tools/make-release-windows.ps1 要求這個檔案，但原本沒有腳本產生它。
+# 內容取自 vcpkg 建置目錄的 config.h（GPL/version3/nonfree 旗標）與 config.mak（完整 configure 參數），
+# 和 make-ffmpeg-source-bundle.ps1 用的是同一份來源。
+$releaseBuild = Join-Path $env:VCPKG_ROOT "buildtrees\ffmpeg\$triplet-rel"
+$configHeader = Join-Path $releaseBuild "config.h"
+$configMak = Join-Path $releaseBuild "ffbuild\config.mak"
+if ((Test-Path -LiteralPath $configHeader) -and (Test-Path -LiteralPath $configMak)) {
+    $headerText = Get-Content -LiteralPath $configHeader -Raw
+    $flags = foreach ($macro in @('CONFIG_GPL', 'CONFIG_VERSION3', 'CONFIG_NONFREE', 'CONFIG_LIBDAV1D')) {
+        $m = [regex]::Match($headerText, "(?m)^#define $macro (\d+)")
+        if ($m.Success) { "$macro=$($m.Groups[1].Value)" } else { "$macro=NOT FOUND" }
+    }
+    $configuration = [regex]::Match((Get-Content -LiteralPath $configMak -Raw), '(?m)^FFMPEG_CONFIGURATION=(.*)$').Groups[1].Value
+    @("FFmpeg build tree: $releaseBuild", "Triplet: $triplet", "config.h: $($flags -join ', ')", "configure: $configuration") |
+        Set-Content -Path (Join-Path $outputDir "ffmpeg-config-evidence.txt")
+    if ($flags -notcontains 'CONFIG_GPL=0' -or $flags -notcontains 'CONFIG_VERSION3=0' -or $flags -notcontains 'CONFIG_NONFREE=0') {
+        Write-Warning "config.h does not confirm GPL/version3/nonfree are disabled: $($flags -join ', ')"
+    }
+}
+else {
+    Write-Warning "FFmpeg build tree not found ($releaseBuild); ffmpeg-config-evidence.txt was not written."
+}
+
 Write-Host "Packaging complete: $outputDir\RY_MangaReader.exe"

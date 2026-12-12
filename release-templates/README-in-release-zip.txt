@@ -1,4 +1,4 @@
-RY MangaReader v2.0.0 — Windows x64
+RY MangaReader v2.1.0 — Windows x64
 ==================================
 
 Run RY_MangaReader.exe. If Windows reports a missing VCRUNTIME140.dll, install the Microsoft Visual C++ Redistributable (x64):
@@ -10,7 +10,7 @@ licenses/                       Collected third-party license texts (include onl
 ffmpeg-license-evidence.txt     Evidence for the FFmpeg build used by this release
 ffmpeg-config-evidence.txt      Recorded FFmpeg build configuration evidence
 
-RY MangaReader uses FFmpeg 7.1.5 under GNU LGPL 2.1-or-later, statically linked for Windows x64. The recorded build configuration evidence identifies GPL, version3, and nonfree options as disabled. The matching FFmpeg source bundle is intended as a separate asset for the same release. Verify its presence and version on the release page; this ZIP alone does not establish that source materials have been published:
+RY MangaReader uses FFmpeg 7.1.5 under GNU LGPL 2.1-or-later, statically linked for Windows x64, together with dav1d 1.5.1 (BSD-2-Clause) for AV1 decoding. The recorded build configuration evidence identifies GPL, version3, and nonfree options as disabled. The matching FFmpeg source bundle is intended as a separate asset for the same release. Verify its presence and version on the release page; this ZIP alone does not establish that source materials have been published:
 
   ffmpeg-7.1.5-source-for-RY_MangaReader.zip
 
