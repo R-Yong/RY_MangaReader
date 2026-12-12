@@ -217,6 +217,7 @@ The release publisher must replace this note with precise, verified commands and
         "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant(), $_.Substring($stage.Length + 1)
     })
     Write-Utf8Text -Path (Join-Path $stage "SHA256SUMS.txt") -Lines $inventoryLines
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
