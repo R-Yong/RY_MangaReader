@@ -1756,8 +1756,10 @@ fn open_7z(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>, String> {
         MAX_7Z_MEMORY_KB,
     )
     .map_err(|e| format!("無法讀取 7z：{e}"))?;
-    // 避免多執行緒解壓同時擴大 CPU 與記憶體尖峰。
-    reader.set_thread_count(2);
+    // 一定要單執行緒：多執行緒的 LZMA2 解碼器會先把「一整段可獨立解壓的壓縮資料」整個讀進記憶體，
+    // 而 7-Zip 一般壓出來的固態壓縮整包只有一段。2.7 GB 的 7z 因此要配置 5.4 GB 而直接中止（B-16）。
+    // 單執行緒是邊讀邊解，記憶體只佔字典大小（受 MAX_7Z_MEMORY_KB 限制）。
+    reader.set_thread_count(1);
     Ok(reader)
 }
 

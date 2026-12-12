@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [Unreleased]
+## [2.2.0] - release date to be set
 
 ### New Features
 - **Image resize filter**: open it from **View → Filter**. The panel sits in the sidebar below the file list, and its height can be dragged.
@@ -21,6 +21,9 @@
 ### Changes
 - The shortcuts for scaling the whole interface changed from `Ctrl + +` / `Ctrl + -` to `Ctrl + Shift + +` / `Ctrl + Shift + -`.
 - `Ctrl + 0` no longer resets the interface size; it now resets the zoom of the reading view and thumbnails. To reset the interface size, use **Reset** under **Theme → Interface Size**.
+
+### Bug Fixes
+- Opening a solid 7z archive containing a large non-image file such as a video (for example, 2.7 GB) closed the application after "Extracting…", and the archive had no thumbnail.
 
 ## [2.1.0] - 2026-12-12
 
