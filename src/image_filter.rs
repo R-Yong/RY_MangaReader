@@ -56,7 +56,9 @@ impl FilterBasis {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FilterAlgo {
     Nearest,
-    /// Windows GDI 的 HALFTONE 縮放模式在全彩畫面上實際做的事：精確的面積加權平均
+    /// 依面積加權平均（每個輸出像素依它覆蓋原圖的面積比例取平均）。
+    /// 名稱沿用 MangaMeeya；Windows GDI 的 HALFTONE 是它自家的引擎，實測結果比面積平均銳利一些，
+    /// 無法精確重現，這裡採用定義明確、各平台結果一致的面積平均。
     Halftone,
     /// 整數格平均：每個來源像素只歸給一個輸出像素
     BoxAverage,
@@ -168,6 +170,26 @@ pub fn resize(image: RgbaImage, tw: u32, th: u32, algo: FilterAlgo) -> RgbaImage
         return image;
     }
     let shrinking = tw <= image.width() && th <= image.height();
+    // image 套件的縮放不考慮透明度：完全透明的像素（顏色多半存成黑色）會被混進邊緣，
+    // 半透明的邊緣因此變暗、出現一圈暗邊。所以混合像素前先把顏色乘上透明度，做完再還原。
+    // 相近像素不混合像素，HALFTONE 由 fast_image_resize 自己處理透明度，兩者不需要。
+    let needs_premultiply = !matches!(algo, FilterAlgo::Nearest | FilterAlgo::Halftone)
+        && image.pixels().any(|p| p[3] != 255);
+    if needs_premultiply {
+        let out = resize_straight_alpha(premultiply(image), tw, th, shrinking, algo);
+        return unpremultiply(out);
+    }
+    resize_straight_alpha(image, tw, th, shrinking, algo)
+}
+
+/// 實際的縮放。透明圖由 `resize` 先換成「顏色已乘上透明度」的形式再交進來。
+fn resize_straight_alpha(
+    image: RgbaImage,
+    tw: u32,
+    th: u32,
+    shrinking: bool,
+    algo: FilterAlgo,
+) -> RgbaImage {
     match algo {
         FilterAlgo::Nearest => image::imageops::resize(&image, tw, th, FilterType::Nearest),
         FilterAlgo::Bilinear => image::imageops::resize(&image, tw, th, FilterType::Triangle),
@@ -189,6 +211,30 @@ pub fn resize(image: RgbaImage, tw: u32, th: u32, algo: FilterAlgo) -> RgbaImage
             }
         }
     }
+}
+
+/// 把顏色乘上透明度（四捨五入）
+fn premultiply(mut image: RgbaImage) -> RgbaImage {
+    for p in image.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
+        }
+    }
+    image
+}
+
+/// `premultiply` 的反向：顏色除回透明度。完全透明的像素顏色歸零。
+fn unpremultiply(mut image: RgbaImage) -> RgbaImage {
+    for p in image.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = (p[c] as u32 * 255 + a / 2)
+                .checked_div(a)
+                .map_or(0, |v| v.min(255) as u8);
+        }
+    }
+    image
 }
 
 /// HALFTONE：fast_image_resize 的 Box 卷積，每個輸出像素依它覆蓋原圖的面積比例加權平均
@@ -291,6 +337,25 @@ mod tests {
         }
         for basis in FilterBasis::ALL {
             assert_eq!(FilterBasis::from_code(basis.code()), Some(basis));
+        }
+    }
+
+    #[test]
+    fn transparent_edges_do_not_darken() {
+        // 白色不透明像素旁邊接完全透明（顏色存成黑色）的像素：
+        // 縮成一個像素後應該是半透明的白色，而不是半透明的灰色
+        let mut img = RgbaImage::new(4, 1);
+        for x in 0..2 {
+            img.put_pixel(x, 0, image::Rgba([255, 255, 255, 255]));
+        }
+        for algo in FilterAlgo::ALL {
+            if algo == FilterAlgo::Nearest {
+                continue;
+            }
+            let out = resize(img.clone(), 2, 1, algo);
+            for p in out.pixels().filter(|p| p[3] > 0) {
+                assert!(p[0] >= 250, "{algo:?} darkened the edge: {p:?}");
+            }
         }
     }
 }
