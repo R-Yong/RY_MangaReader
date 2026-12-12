@@ -5,7 +5,7 @@
 - 專案授權為 MPL-2.0，著作權標示為 R-Yong, 2026；以根目錄 `LICENSE`、`Cargo.toml` 與 `README.md` 為準。
 - Windows x64 發布使用 FFmpeg 7.1.5，靜態連結；本機建置證據記錄 LGPL 2.1-or-later，且 GPL、version3、nonfree 未啟用。實際 release binary 的對應性仍須按發行資料核對。
 - v2.1.0 起 FFmpeg 以 `--enable-libdav1d` 建置，靜態連結 dav1d 1.5.1（BSD-2-Clause），須隨發布附上其授權聲明；仍為 LGPL 2.1-or-later 組態。
-- FFmpeg source bundle ZIP（`release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip`）已被 git 追蹤並推上 GitHub，但只對應 2.0.x（未含 dav1d），也尚未附在任何 GitHub Release；目前不能據此聲稱已審核完成或已在乾淨環境完成重新連結驗證。
+- FFmpeg source bundle ZIP 已附在 2.0.0、2.0.1（未含 dav1d）與 2.1.0（含 dav1d）的 GitHub Release，不再由 git 追蹤；目前不能據此聲稱已在乾淨環境完成重新建置或重新連結驗證。
 - 本文件不構成法律意見或合規認證。第三方元件各自保留其授權；靜態連結的 LGPL 散布與重新連結安排仍待核實。
 
 <details>

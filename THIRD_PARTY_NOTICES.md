@@ -372,7 +372,7 @@ License materials:
 - `COPYING.LGPLv2.1`
 - `LICENSE.md`
 
-A source bundle, `release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip`, is tracked in this repository. It was prepared for the 2.0.x builds, which did not include dav1d; a bundle matching the dav1d-enabled build configuration must be produced for releases from 2.1.0 onward. Its presence does not confirm that it has been reviewed or that it matches a specific published executable.
+The FFmpeg source bundle `ffmpeg-7.1.5-source-for-RY_MangaReader.zip` is attached to each GitHub Release (https://github.com/R-Yong/RY_MangaReader/releases): releases 2.0.0 and 2.0.1 carry the bundle for their build (`--disable-libdav1d`), and 2.1.0 carries a bundle regenerated for the dav1d-enabled build (`--enable-libdav1d`). The bundle is no longer tracked in this repository. Its rebuild and application relinking have not yet been validated in a clean environment.
 
 The Rust bindings `ffmpeg-the-third` and `ffmpeg-sys-the-third`
 have separate WTFPL license declarations.
