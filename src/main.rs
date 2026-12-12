@@ -150,7 +150,7 @@ fn probe_video_info(path: &Path) -> Option<String> {
     let tb = stream.time_base();
     let seconds = input.duration() as f64 / 1_000_000.0;
     Some(format!(
-        "容器={}，avg_fps={}/{}，r_fps={}/{}，time_base={}/{}，長度={:.1}秒",
+        "container={}, avg_fps={}/{}, r_fps={}/{}, time_base={}/{}, duration={:.1}s",
         input.format().name(),
         avg.numerator(),
         avg.denominator(),
@@ -3644,12 +3644,6 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "日期") => "日期",
         (Language::English, "日期") => "Date",
         (Language::Japanese, "日期") => "日付",
-        (Language::SimplifiedChinese, "資料夾") => "文件夹",
-        (Language::English, "資料夾") => "Folder",
-        (Language::Japanese, "資料夾") => "フォルダー",
-        (Language::SimplifiedChinese, "壓縮檔") => "压缩文件",
-        (Language::English, "壓縮檔") => "Archive",
-        (Language::Japanese, "壓縮檔") => "圧縮ファイル",
         (Language::SimplifiedChinese, "關閉，回到縮圖") => "关闭，返回缩略图",
         (Language::English, "關閉，回到縮圖") => "Close and return to thumbnails",
         (Language::Japanese, "關閉，回到縮圖") => "閉じてサムネイルに戻る",
@@ -3881,9 +3875,6 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "音樂") => "音乐",
         (Language::English, "音樂") => "Music",
         (Language::Japanese, "音樂") => "ミュージック",
-        (Language::SimplifiedChinese, "漫畫 / 圖片") => "漫画 / 图片",
-        (Language::English, "漫畫 / 圖片") => "Manga / Images",
-        (Language::Japanese, "漫畫 / 圖片") => "漫画 / 画像",
         (Language::SimplifiedChinese, "漫畫 / 圖片 / 影片") => "漫画 / 图片 / 视频",
         (Language::English, "漫畫 / 圖片 / 影片") => "Manga / Images / Videos",
         (Language::Japanese, "漫畫 / 圖片 / 影片") => "漫画 / 画像 / 動画",
@@ -4086,9 +4077,217 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::Japanese, "縮放比例（Ctrl+滾輪調整，Ctrl+0 還原）") => {
             "拡大率（Ctrl+ホイールで変更、Ctrl+0 で元に戻す）"
         }
+        (Language::SimplifiedChinese, "內部錯誤：ZIP 快取不存在") => {
+            "内部错误：ZIP 缓存不存在"
+        }
+        (Language::English, "內部錯誤：ZIP 快取不存在") => {
+            "Internal error: ZIP cache is missing"
+        }
+        (Language::Japanese, "內部錯誤：ZIP 快取不存在") => {
+            "内部エラー：ZIP キャッシュがありません"
+        }
+        (Language::SimplifiedChinese, "內部錯誤：PDF 頁面需直接繪製") => {
+            "内部错误：PDF 页面需直接绘制"
+        }
+        (Language::English, "內部錯誤：PDF 頁面需直接繪製") => {
+            "Internal error: PDF pages must be rendered directly"
+        }
+        (Language::Japanese, "內部錯誤：PDF 頁面需直接繪製") => {
+            "内部エラー：PDF のページは直接描画する必要があります"
+        }
+        (Language::SimplifiedChinese, "PDF 頁碼超出範圍") => "PDF 页码超出范围",
+        (Language::English, "PDF 頁碼超出範圍") => "PDF page number is out of range",
+        (Language::Japanese, "PDF 頁碼超出範圍") => "PDF のページ番号が範囲外です",
+        (Language::SimplifiedChinese, "PDF 頁面損毀，繪製時發生錯誤") => {
+            "PDF 页面损坏，绘制时发生错误"
+        }
+        (Language::English, "PDF 頁面損毀，繪製時發生錯誤") => {
+            "The PDF page is damaged and could not be rendered"
+        }
+        (Language::Japanese, "PDF 頁面損毀，繪製時發生錯誤") => {
+            "PDF のページが破損しているため、描画できませんでした"
+        }
+        (Language::SimplifiedChinese, "讀取頁面時發生內部錯誤（檔案可能已損毀）") => {
+            "读取页面时发生内部错误（文件可能已损坏）"
+        }
+        (Language::English, "讀取頁面時發生內部錯誤（檔案可能已損毀）") => {
+            "An internal error occurred while loading the page (the file may be damaged)"
+        }
+        (Language::Japanese, "讀取頁面時發生內部錯誤（檔案可能已損毀）") => {
+            "ページの読み込み中に内部エラーが発生しました（ファイルが破損している可能性があります）"
+        }
+        (Language::SimplifiedChinese, "PDF 檔案在載入前已變更，請重新開啟") => {
+            "PDF 文件在加载前已更改，请重新打开"
+        }
+        (Language::English, "PDF 檔案在載入前已變更，請重新開啟") => {
+            "The PDF file changed before it was loaded. Please open it again."
+        }
+        (Language::Japanese, "PDF 檔案在載入前已變更，請重新開啟") => {
+            "読み込み前に PDF ファイルが変更されました。もう一度開いてください"
+        }
+        (Language::SimplifiedChinese, "PDF 檔案損毀，讀取時發生錯誤") => {
+            "PDF 文件损坏，读取时发生错误"
+        }
+        (Language::English, "PDF 檔案損毀，讀取時發生錯誤") => {
+            "The PDF file is damaged and could not be read"
+        }
+        (Language::Japanese, "PDF 檔案損毀，讀取時發生錯誤") => {
+            "PDF ファイルが破損しているため、読み込めませんでした"
+        }
+        (Language::SimplifiedChinese, "PDF 載入回傳了非 PDF 書本") => {
+            "PDF 加载返回了非 PDF 书本"
+        }
+        (Language::English, "PDF 載入回傳了非 PDF 書本") => {
+            "Internal error: loading the PDF returned a non-PDF book"
+        }
+        (Language::Japanese, "PDF 載入回傳了非 PDF 書本") => {
+            "内部エラー：PDF の読み込みで PDF 以外のブックが返されました"
+        }
+        (Language::SimplifiedChinese, "PDF 檔案在解析期間已變更，結果未快取") => {
+            "PDF 文件在解析期间已更改，结果未缓存"
+        }
+        (Language::English, "PDF 檔案在解析期間已變更，結果未快取") => {
+            "The PDF file changed while it was being parsed; the result was not cached"
+        }
+        (Language::Japanese, "PDF 檔案在解析期間已變更，結果未快取") => {
+            "解析中に PDF ファイルが変更されたため、結果はキャッシュされませんでした"
+        }
+        (Language::SimplifiedChinese, "壓縮檔裡不顯示的檔案總量太大，已停止") => {
+            "压缩文件中不显示的文件总量太大，已停止"
+        }
+        (Language::English, "壓縮檔裡不顯示的檔案總量太大，已停止") => {
+            "The archive contains too much non-image data; stopped"
+        }
+        (Language::Japanese, "壓縮檔裡不顯示的檔案總量太大，已停止") => {
+            "圧縮ファイル内の表示しないファイルの合計が大きすぎるため、中止しました"
+        }
+        (Language::SimplifiedChinese, "內部錯誤：ZIP 不需要解壓縮到暫存") => {
+            "内部错误：ZIP 不需要解压到临时文件夹"
+        }
+        (Language::English, "內部錯誤：ZIP 不需要解壓縮到暫存") => {
+            "Internal error: ZIP files are not extracted to a temporary folder"
+        }
+        (Language::Japanese, "內部錯誤：ZIP 不需要解壓縮到暫存") => {
+            "内部エラー：ZIP は一時フォルダーに展開しません"
+        }
+        (Language::SimplifiedChinese, "PDF 裡沒有可讀取的頁面") => {
+            "PDF 中没有可读取的页面"
+        }
+        (Language::English, "PDF 裡沒有可讀取的頁面") => "The PDF has no readable pages",
+        (Language::Japanese, "PDF 裡沒有可讀取的頁面") => {
+            "PDF に読み込めるページがありません"
+        }
+        (Language::SimplifiedChinese, "PDF 頁數超過安全上限，已停止") => {
+            "PDF 页数超过安全上限，已停止"
+        }
+        (Language::English, "PDF 頁數超過安全上限，已停止") => {
+            "The PDF exceeds the safe page limit; stopped"
+        }
+        (Language::Japanese, "PDF 頁數超過安全上限，已停止") => {
+            "PDF のページ数が安全上限を超えたため、中止しました"
+        }
+        (Language::SimplifiedChinese, "頁碼超出範圍") => "页码超出范围",
+        (Language::English, "頁碼超出範圍") => "Page number is out of range",
+        (Language::Japanese, "頁碼超出範圍") => "ページ番号が範囲外です",
+        (Language::SimplifiedChinese, "找不到壓縮檔路徑") => "找不到压缩文件路径",
+        (Language::English, "找不到壓縮檔路徑") => "Archive path not found",
+        (Language::Japanese, "找不到壓縮檔路徑") => "圧縮ファイルのパスが見つかりません",
+        (Language::SimplifiedChinese, "PDF 頁面不是圖片檔案") => "PDF 页面不是图片文件",
+        (Language::English, "PDF 頁面不是圖片檔案") => "The PDF page is not an image file",
+        (Language::Japanese, "PDF 頁面不是圖片檔案") => {
+            "PDF のページは画像ファイルではありません"
+        }
+        (Language::SimplifiedChinese, "PDF 背景載入佇列無法使用") => {
+            "PDF 后台加载队列不可用"
+        }
+        (Language::English, "PDF 背景載入佇列無法使用") => {
+            "The PDF background loading queue is unavailable"
+        }
+        (Language::Japanese, "PDF 背景載入佇列無法使用") => {
+            "PDF のバックグラウンド読み込みキューを使用できません"
+        }
+        (Language::SimplifiedChinese, "解碼器發生內部錯誤") => "解码器发生内部错误",
+        (Language::English, "解碼器發生內部錯誤") => "internal decoder error",
+        (Language::Japanese, "解碼器發生內部錯誤") => {
+            "デコーダーで内部エラーが発生しました"
+        }
+        (Language::SimplifiedChinese, "讀不到影片資訊") => "读不到视频信息",
+        (Language::English, "讀不到影片資訊") => "Cannot read video information",
+        (Language::Japanese, "讀不到影片資訊") => "動画情報を読み取れません",
+        (Language::SimplifiedChinese, "這部影片無法播放（解碼器發生內部錯誤）") => {
+            "这部视频无法播放（解码器发生内部错误）"
+        }
+        (Language::English, "這部影片無法播放（解碼器發生內部錯誤）") => {
+            "This video cannot be played (internal decoder error)"
+        }
+        (Language::Japanese, "這部影片無法播放（解碼器發生內部錯誤）") => {
+            "この動画は再生できません（デコーダーで内部エラーが発生しました）"
+        }
         _ => traditional,
     }
 }
+
+/// 程式產生的完整訊息（繁體中文原文）。`localize_message` 遇到完全相同的字串時用 `tr()` 翻譯；
+/// 單元測試會檢查每一句都有英文與日文翻譯，新增訊息時記得加進來。
+const LOCALIZED_MESSAGES: &[&str] = &[
+    "檔案太大，已略過",
+    "已取消",
+    "壓縮檔解壓縮總量超過安全上限，已停止",
+    "壓縮檔的單一項目超過安全上限，已停止",
+    "壓縮檔內的圖片數量太多，已停止",
+    "壓縮檔解壓縮後太大，已停止",
+    "壓縮檔項目數超過安全上限，已停止",
+    "壓縮檔圖片數量超過安全上限，已停止",
+    "圖片檔案損毀，解碼時發生錯誤",
+    "這個資料夾裡沒有支援的圖片",
+    "這個壓縮檔裡沒有支援的圖片",
+    "目前不支援這種壓縮格式，請先轉成 ZIP / CBZ",
+    "不支援的檔案格式",
+    "這個檔案解壓縮後太大，已略過",
+    "內部錯誤：暫存資料夾不存在",
+    "已經是最後一個，沒有下一個檔案 / 資料夾了",
+    "已經是第一個，沒有上一個檔案 / 資料夾了",
+    "已經是最後一個，沒有下一個資料夾了",
+    "已經是第一個，沒有上一個資料夾了",
+    "沒有可顯示的畫格",
+    "尚未開啟任何檔案",
+    "背景解碼執行緒已停止",
+    "解壓縮時發生內部錯誤（檔案可能已損毀）",
+    "解壓縮程序意外中止",
+    "已清除閱覽紀錄與上次位置",
+    "請輸入 0.05 到 3600 秒的數字",
+    "無法開啟影片",
+    "影片已開啟，但音訊裝置初始化失敗",
+    "已經是最後一部影片",
+    "已經是第一部影片",
+    "路徑過長，無法移到資源回收桶",
+    "目前只有 Windows 與 macOS 版支援移到資源回收桶",
+    "來源已經不存在",
+    "不能把資料夾貼到它自己裡面",
+    "資料夾層數太深",
+    "這個版本不支援 AV1 影片",
+    "解碼器長時間沒有輸出畫面",
+    "內部錯誤：ZIP 快取不存在",
+    "內部錯誤：PDF 頁面需直接繪製",
+    "PDF 頁碼超出範圍",
+    "PDF 頁面損毀，繪製時發生錯誤",
+    "讀取頁面時發生內部錯誤（檔案可能已損毀）",
+    "PDF 檔案在載入前已變更，請重新開啟",
+    "PDF 檔案損毀，讀取時發生錯誤",
+    "PDF 載入回傳了非 PDF 書本",
+    "PDF 檔案在解析期間已變更，結果未快取",
+    "壓縮檔裡不顯示的檔案總量太大，已停止",
+    "內部錯誤：ZIP 不需要解壓縮到暫存",
+    "PDF 裡沒有可讀取的頁面",
+    "PDF 頁數超過安全上限，已停止",
+    "頁碼超出範圍",
+    "找不到壓縮檔路徑",
+    "PDF 頁面不是圖片檔案",
+    "PDF 背景載入佇列無法使用",
+    "解碼器發生內部錯誤",
+    "讀不到影片資訊",
+    "這部影片無法播放（解碼器發生內部錯誤）",
+];
 
 /// Translate application-generated status and error strings at the UI boundary.
 /// File paths and decoder/library details are retained verbatim.
@@ -4099,46 +4298,7 @@ fn localize_message(language: Language, message: &str) -> String {
     {
         return item_count_text(language, n);
     }
-    const EXACT: &[&str] = &[
-        "檔案太大，已略過",
-        "已取消",
-        "壓縮檔解壓縮總量超過安全上限，已停止",
-        "壓縮檔的單一項目超過安全上限，已停止",
-        "壓縮檔內的圖片數量太多，已停止",
-        "壓縮檔解壓縮後太大，已停止",
-        "壓縮檔項目數超過安全上限，已停止",
-        "壓縮檔圖片數量超過安全上限，已停止",
-        "圖片檔案損毀，解碼時發生錯誤",
-        "這個資料夾裡沒有支援的圖片",
-        "這個壓縮檔裡沒有支援的圖片",
-        "目前不支援這種壓縮格式，請先轉成 ZIP / CBZ",
-        "不支援的檔案格式",
-        "這個檔案解壓縮後太大，已略過",
-        "內部錯誤：暫存資料夾不存在",
-        "已經是最後一個，沒有下一個檔案 / 資料夾了",
-        "已經是第一個，沒有上一個檔案 / 資料夾了",
-        "已經是最後一個，沒有下一個資料夾了",
-        "已經是第一個，沒有上一個資料夾了",
-        "沒有可顯示的畫格",
-        "尚未開啟任何檔案",
-        "背景解碼執行緒已停止",
-        "解壓縮時發生內部錯誤（檔案可能已損毀）",
-        "解壓縮程序意外中止",
-        "已清除閱覽紀錄與上次位置",
-        "請輸入 0.05 到 3600 秒的數字",
-        "無法開啟影片",
-        "影片已開啟，但音訊裝置初始化失敗",
-        "已經是最後一部影片",
-        "已經是第一部影片",
-        "路徑過長，無法移到資源回收桶",
-        "目前只有 Windows 與 macOS 版支援移到資源回收桶",
-        "來源已經不存在",
-        "不能把資料夾貼到它自己裡面",
-        "資料夾層數太深",
-        "這個版本不支援 AV1 影片",
-        "解碼器長時間沒有輸出畫面",
-    ];
-    for key in EXACT {
+    for key in LOCALIZED_MESSAGES {
         if message == *key {
             return tr(language, key).to_string();
         }
@@ -4166,6 +4326,7 @@ fn localize_message(language: Language, message: &str) -> String {
             ["无法删除：", "Cannot delete: ", "削除できません："],
         ),
         ("已複製：", ["已复制：", "Copied: ", "コピーしました："]),
+        ("影片資訊：", ["视频信息：", "Video info: ", "動画情報："]),
         ("已剪下：", ["已剪切：", "Cut: ", "切り取りました："]),
         ("已貼上：", ["已粘贴：", "Pasted: ", "貼り付けました："]),
         (
@@ -4278,6 +4439,30 @@ fn localize_message(language: Language, message: &str) -> String {
                 "无法打开文件：",
                 "Cannot open file: ",
                 "ファイルを開けません：",
+            ],
+        ),
+        (
+            "無法檢查 PDF 檔案：",
+            [
+                "无法检查 PDF 文件：",
+                "Cannot check PDF file: ",
+                "PDF ファイルを確認できません：",
+            ],
+        ),
+        (
+            "無法重新檢查 PDF 檔案：",
+            [
+                "无法重新检查 PDF 文件：",
+                "Cannot recheck PDF file: ",
+                "PDF ファイルを再確認できません：",
+            ],
+        ),
+        (
+            "無法讀取 PDF：",
+            [
+                "无法读取 PDF：",
+                "Cannot read PDF: ",
+                "PDF を読み込めません：",
             ],
         ),
         (
@@ -10037,5 +10222,34 @@ mod tests {
         assert!(safe_decode_page(b"GIF89a\x01\x00\x01\x00garbage").is_err());
         assert!(safe_decode_page(b"\x89PNG\r\n\x1a\nnot really").is_err());
         assert!(safe_decode_page(b"RIFF\0\0\0\0WEBPVP8 ").is_err());
+    }
+
+    #[test]
+    fn every_known_message_is_translated() {
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        for message in LOCALIZED_MESSAGES {
+            let english = localize_message(Language::English, message);
+            assert!(!has_cjk(&english), "missing English: {message}");
+            let japanese = localize_message(Language::Japanese, message);
+            assert_ne!(&japanese, message, "missing Japanese: {message}");
+            let simplified = localize_message(Language::SimplifiedChinese, message);
+            assert!(
+                !simplified.is_empty(),
+                "missing Simplified Chinese: {message}"
+            );
+        }
+        // 帶細節的訊息：前綴與細節都要翻譯
+        for message in [
+            "無法開啟影片：解碼器發生內部錯誤",
+            "影片資訊：讀不到影片資訊",
+            "無法檢查 PDF 檔案：access denied",
+            "無法讀取 PDF：bad header",
+        ] {
+            let english = localize_message(Language::English, message);
+            assert!(
+                !has_cjk(&english),
+                "missing English: {message} -> {english}"
+            );
+        }
     }
 }
