@@ -1,6 +1,6 @@
 # Windows x64 發布授權檢核
 
-本清單用於 RY MangaReader v2.0.0 的公開發布準備，不構成法律意見或合規完成聲明。公開平台僅 Windows x64；macOS 僅供作者私人使用，不列為支援或下載平台。
+本清單用於 RY MangaReader v2.1.0 的公開發布準備（沿用 v2.0.0 的項目，另加 dav1d），不構成法律意見或合規完成聲明。公開平台僅 Windows x64；macOS 僅供作者私人使用，不列為支援或下載平台。
 
 ## 專案與第三方授權
 
@@ -11,9 +11,9 @@
 
 ## FFmpeg 7.1.5 靜態連結材料
 
-本機 Windows build evidence 對應 FFmpeg 7.1.5、`n7.1.5`、vcpkg triplet `x64-windows-static-md`。`avutil.lib` 授權字串、Release `config.h`、`ffbuild/config.mak` 及 build logs 是判定建置實況的依據。證據顯示 LGPL 2.1-or-later，且 GPL、version3、nonfree 未啟用；Release 必須附上實際 evidence 文件，不能只附本段敘述。
+本機 Windows build evidence 對應 FFmpeg 7.1.5、`n7.1.5`、vcpkg triplet `x64-windows-static-md`。`avutil.lib` 授權字串、Release `config.h`、`ffbuild/config.mak` 及 build logs 是判定建置實況的依據。證據顯示 LGPL 2.1-or-later，且 GPL、version3、nonfree 未啟用；v2.1.0 起 configure 另含 `--enable-libdav1d`（dav1d 1.5.1，BSD-2-Clause，見下方）；Release 必須附上實際 evidence 文件，不能只附本段敘述。
 
-本機已有 FFmpeg source bundle ZIP 及解壓準備目錄，內容包含上游 source、overlay／patch 證據、授權、Release 組態及建置材料。Bundle 尚未由本文件確認完成逐項審核、與公開二進位對應或已上傳；因此目前不是已確認公開提供的發布物。
+`release/ffmpeg-7.1.5-source-for-RY_MangaReader.zip` 已被 git 追蹤並推上 GitHub 倉庫，內容包含上游 source、overlay／patch 證據、授權、Release 組態及建置材料，但只對應 2.0.x（未含 dav1d），也尚未附在任何 GitHub Release。v2.1.0 必須以新的建置設定重新產生 bundle。
 
 LGPL 2.1 §6 涉及對應 library source、修改內容及使使用者能修改 library 並除錯這些修改的重新連結安排。靜態連結的具體材料要求需按應用程式實際連結方式確認；本專案尚未在乾淨環境完成重新建置與重新連結驗證，因此不能宣稱單靠 source ZIP、Rust 原始碼、`.rlib` 或建置說明已足夠。法律解讀及最終材料應由作者確認。
 
@@ -28,6 +28,9 @@ LGPL 2.1 §6 涉及對應 library source、修改內容及使使用者能修改 
 - [ ] Release ZIP 及 source ZIP 的 checksum 清單與下載頁內容互相一致。
 - [ ] About/下載頁標示 FFmpeg 7.1.5、LGPL 2.1-or-later、source 取得位置及 IJG 聲明；source 尚未上傳前不可填成已提供的 URL。
 - [ ] 不發布或宣稱支援 macOS。
+- [ ] Release ZIP 附上 dav1d 的授權全文（BSD-2-Clause；本機已放在 `release/license-staging/licenses/native/dav1d-1.5.1/COPYING`）。
+- [ ] 以 dav1d 版的建置設定重新產生 FFmpeg source bundle（含 dav1d 版本與 vcpkg port 資訊）；BSD-2-Clause 不要求提供 dav1d 原始碼，附上可方便重建。
+- [ ] 2.0.0、2.0.1 的 GitHub Release 補上當時的 FFmpeg source ZIP。
 
 ## IJG 聲明
 

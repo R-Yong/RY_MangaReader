@@ -13,12 +13,17 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 - 支援 PDF 閱讀，逐頁繪製並提供縮圖預覽。
 - 支援 WebM、FLV、MPG/MPEG、MKV、AVI、WMV、RMVB、MP4、MOV 等影片格式（使用 FFmpeg 解碼）。
 - 支援資料夾、ZIP / CBZ、RAR / CBR、7z / CB7。
-- 左側提供樹狀資料夾與檔案清單，右側提供縮圖瀏覽。
-- 檔案可依檔名、類型、修改日期遞增或遞減排序。
+- ZIP 內的中文、日文檔名會自動判斷編碼（Big5、GBK、Shift-JIS），舊式壓縮檔不再亂碼。
+- 左側提供樹狀資料夾與檔案清單，右側提供縮圖瀏覽；檔案清單可用搜尋框篩選。
+- 檔案可依檔名、類型、修改日期、檔案大小遞增或遞減排序。
 - 設定與閱讀進度會自動儲存。
 - 支援單頁、雙頁閱讀、封面單獨顯示及左右閱讀方向切換。
 - 支援圖片與 GIF、動態 WebP 動畫播放。
-- 支援影片播放、音量調整、快進與快退。
+- 閱讀時可開啟局部放大鏡（滑鼠中鍵或工具列的 🔍）。
+- 支援影片播放、音量調整、快進與快退；支援 AV1 影片。
+- 檔案管理：縮圖瀏覽時可用右鍵選單或快速鍵刪除、剪下、複製、貼上檔案；刪除一律移到資源回收桶，且會先確認。
+- 佈景主題：淺色、深色、隨系統，可從「佈景主題」選單切換。
+- 介面支援繁體中文、简体中文、English、日本語。
 
 ### 資料儲存位置
 
@@ -35,15 +40,15 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 
 **Windows x64**
 
-1. 下載 `RY_MangaReader-2.0.0-Windows-x64.zip`。
+1. 下載 `RY_MangaReader-v2.1.0-windows-x64.zip`。
 2. 解壓縮 ZIP 檔案。
 3. 執行 `RY_MangaReader.exe`。
 
 需要安裝 Microsoft Visual C++ 可轉散布套件（x64）。如果開啟時提示缺少 `VCRUNTIME140.dll`，請先安裝該套件。
 
-RY_MangaReader-2.0.0-Windows-x64.zip
+RY_MangaReader-v2.1.0-windows-x64.zip
 
-SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
+SHA-256：（打包發布後填入）
 
 ## 畫面介紹
 
@@ -74,6 +79,15 @@ SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
 - 雙擊縮圖即可開啟檔案或進入資料夾。
 - 滑鼠移至縮圖上方會顯示日期與檔案大小。
 - 右上角可調整縮圖大小。
+- 在縮圖上按右鍵，可開啟、刪除、剪下、複製或貼上。
+
+### 檔案管理
+
+- 刪除前一定會跳出確認視窗：`Enter` 確認、`Esc` 取消。確認後移到資源回收桶，不會直接永久刪除。
+- 閱讀資料夾內的圖片或播放影片時，按 `Delete` 可刪除目前這一個檔案；刪除後自動切到下一個，已是最後一個則回到縮圖瀏覽。壓縮檔內的頁面無法單獨刪除。
+- 剪下、複製、貼上只在本程式內運作，不與檔案總管的剪貼簿互通，一次記住一個項目。
+- 貼上時若已有同名檔案，會自動改名為「名稱 (2).副檔名」，不會覆蓋。
+- 跨磁碟剪下時，會先複製再把來源移到資源回收桶。
 
 開啟檔案後，右側會切換為閱讀或影片播放畫面。
 
@@ -91,6 +105,10 @@ SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
 | `Enter`（縮圖瀏覽時） | 開啟選取的檔案 |
 | `Home` / `End`（縮圖瀏覽時） | 選取第一個 / 最後一個項目 |
 | `Backspace` | 閱讀圖片、壓縮檔或資料夾時：關閉並返回縮圖；縮圖瀏覽時：返回上一層資料夾，並選取剛離開的資料夾 |
+| `Esc` | 全螢幕時：離開全螢幕；閱讀或播放時：關閉並返回縮圖 |
+| `Delete` | 縮圖瀏覽時：刪除選取的項目；閱讀資料夾圖片或播放影片時：刪除目前檔案（都會先確認） |
+| `Ctrl + X` / `Ctrl + C` / `Ctrl + V`（縮圖瀏覽時） | 剪下 / 複製 / 貼上選取的項目 |
+| 滑鼠中鍵（閱讀時） | 切換局部放大鏡 |
 | `F5` | 重新整理資料夾 |
 | `S` | 雙頁並排開關（預設單頁顯示） |
 | `R` | 雙頁排列方向（由右至左 / 由左至右），只影響兩頁左右位置 |
@@ -136,7 +154,7 @@ SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
 
 排序會同時套用到左側清單、縮圖，以及「資料夾 / 單張圖片」的翻頁順序。
 
-- 可依檔名、類型或修改日期排序。
+- 可依檔名、類型、修改日期或檔案大小排序。
 - 每種排序方式都支援遞增與遞減。
 - 類型以副檔名判斷，同類型再依檔名排序。
 - 資料夾永遠排在檔案前面。
@@ -146,8 +164,9 @@ SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
 
 ### 壓縮檔
 
-- RAR / 7z 的縮圖取壓縮檔內的第一張圖片，依壓縮檔內部順序判斷，不一定等於排序後的第一張。
-- 如果壓縮檔很大，或前面有很大的非圖片檔，縮圖可能需要較長時間才會出現。
+- 壓縮檔的縮圖取閱讀時的第一頁（依檔名自然排序）。
+- 固態壓縮（solid）的大型 RAR / 7z，縮圖可能需要較長時間才會出現。
+- 壓縮檔內不顯示的檔案（影片、PDF 等）會直接略過，不會讓整本打不開。
 - 尚未支援加密（有密碼）的壓縮檔、分卷壓縮，以及 LZH / CAB。
 - 壓縮檔內的影片不支援播放。
 
@@ -164,14 +183,15 @@ SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
 - PDF 使用純 Rust 繪圖。
 - 目前不支援有密碼的 PDF。
 - 少數 PDF 的進階透明效果或非內嵌字型可能顯示不完整。
-- 單一 PDF 檔案上限為 256 MiB，最多 20,000 頁。
+- 單一 PDF 檔案上限為 512 MiB，最多 20,000 頁。
+- 超過 256 MiB 的 PDF 不會產生縮圖，但仍可開啟閱讀。
 - 頁面會在背景繪製，長寬最多 4096 像素。
 
 ### 影片
 
 - 影片解碼使用內建靜態連結的精簡 FFmpeg。
-- 僅包含 FFmpeg 自帶的解碼器，不含 libvpx、dav1d 等第三方函式庫。
-- 因此部分編碼格式可能無法播放，例如 AV1。
+- 包含 FFmpeg 自帶的解碼器，另加入 dav1d 作為 AV1 解碼器；不含其他第三方解碼函式庫（例如 libvpx）。
+- AV1 為軟體解碼，高解析度影片在較舊的電腦上可能不夠流暢。
 - 實際播放能力取決於影片所使用的編碼格式與內建解碼器。
 
 ### 無網路功能
@@ -179,28 +199,6 @@ SHA-256: 4de0d3a3b3d4c9f6d73df0609db52a92d467ab058f50ed44c503ed26ef76fdef
 - 使用者不需要也不能提供帳號或密碼。
 - 軟體不具備網路內容瀏覽功能，無法連線觀看線上漫畫、圖片或影片
 - 僅支援開啟及閱讀儲存在本機裝置中的檔案。
-
-## 建置
-
-### 開發環境
-
-- Rust：https://rustup.rs
-- Windows x64：另需 Visual Studio Build Tools，安裝「使用 C++ 的桌面開發」工作負載（RAR 支援需要）。
-
-### FFmpeg 與 SDL2
-
-- Windows x64 使用 FFmpeg 7.1.5 靜態連結。
-- FFmpeg 採 LGPL 2.1-or-later 授權建置，未啟用 GPL、nonfree 及 version3。
-- SDL2 由 `egui-video` 的 bundled 設定建置。
-- Windows 建置使用 vcpkg 的 `x64-windows-static-md` triplet 與 FFmpeg overlay port。
-
-完整建置步驟請參閱 `BUILDING.md`。
-
-## 發佈與攜帶
-
-FFmpeg 與 SDL2 已靜態連結。Windows x64 執行檔仍需要 Microsoft Visual C++ 可轉散布套件（例如 `VCRUNTIME140.dll`）。
-
-散布程式時，請一併提供適用的授權文件及第三方聲明，詳見下方「授權」章節與 `THIRD_PARTY_NOTICES.md`。
 
 ## License
 
@@ -233,37 +231,9 @@ FFmpeg 並非由本專案開發；FFmpeg 是 Fabrice Bellard 的商標。
 ### 其他第三方元件
 
 - This software is based in part on the work of the Independent JPEG Group.
+- **dav1d**：AV1 解碼使用 VideoLAN 的 dav1d，採 BSD-2-Clause 授權，以靜態連結方式包含於執行檔中。
 - **UnRAR**：RAR 解壓縮使用 RARLAB 的 UnRAR 原始碼（經 `unrar` crate 編譯進來），可用於解壓縮，但不得用來重建 RAR 壓縮演算法；版權屬 Alexander Roshal。
 
 使用的主要第三方套件與版本見 `THIRD_PARTY_NOTICES.md` 與 `SBOM.spdx.json`。各套件授權請以其各自的授權文件為準。
 
-可使用以下工具產生套件授權清單：
-
-```powershell
-cargo install cargo-license
-cargo license
-```
-
-或：
-
-```powershell
-cargo install cargo-about
-```
-
-主要第三方套件包括：
-
-- **GUI**：egui、eframe
-- **圖片**：image
-- **壓縮檔**：zip、unrar、sevenz-rust2
-- **檔案選擇**：rfd
-- **日期與編碼**：chrono、encoding_rs
-- **影片**：egui-video、ffmpeg-the-third、SDL2（音訊）
-
 本專案是依功能自行設計與撰寫的閱讀器，不包含其他閱讀軟體的程式碼、圖示或素材。
-
-
-## SHA256
-
-```text
-請在此填入 RY_MangaReader2.0.0.zip 的 SHA256
-```
