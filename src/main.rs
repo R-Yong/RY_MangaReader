@@ -7,7 +7,7 @@
 use eframe::egui;
 use ffmpeg_the_third as ffmpeg;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::hash::Hasher;
 use std::io::{Read, Write};
@@ -19,7 +19,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod image_filter;
 mod reader_layout;
+
+use image_filter::{FilterAlgo, FilterBasis, FilterSettings};
 
 const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp"];
 const VIDEO_EXTS: &[&str] = &[
@@ -66,6 +69,48 @@ const MAX_7Z_MEMORY_KB: usize = 512 * 1024;
 const MAX_DECODE_SIDE: u32 = 20_000; // 解碼時圖片單邊最大像素
 const MAX_DECODE_PIXELS: u64 = 80_000_000; // 解碼時圖片總像素上限（約 8000 萬像素）
 const MAX_DECODE_ALLOC: u64 = 384 << 20; // 解碼時記憶體配置上限
+
+/// 預覽縮圖的大小：預設值與滑桿範圍。Ctrl+滾輪每一格調整 `THUMB_SIZE_STEP`，範圍與滑桿相同。
+const THUMB_SIZE_DEFAULT: f32 = 170.0;
+const THUMB_SIZE_MIN: f32 = 100.0;
+const THUMB_SIZE_MAX: f32 = 240.0;
+const THUMB_SIZE_STEP: f32 = 10.0;
+/// 側邊欄濾鏡面板的預設高度，以及開啟濾鏡面板時檔案清單至少保留的高度
+const FILTER_PANEL_DEFAULT_HEIGHT: f32 = 330.0;
+const FILE_LIST_MIN_HEIGHT: f32 = 100.0;
+/// 閱讀畫面的縮放比例（%）：Ctrl+滾輪每一格加減 `READER_ZOOM_STEP`
+const READER_ZOOM_STEP: u32 = 10;
+const READER_ZOOM_MIN: u32 = 10;
+const READER_ZOOM_MAX: u32 = 800;
+/// 觸控板捲動（以點為單位）累積到這麼多才算滾輪的一格
+const WHEEL_POINTS_PER_STEP: f32 = 50.0;
+
+/// 這一幀 Ctrl（macOS 為 Cmd）+ 滾輪要放大（正）或縮小（負）幾格。
+/// 滑鼠滾輪一格就是一格；觸控板的細小捲動先累積在 `accum`，滿一格才算。
+fn ctrl_wheel_steps(ctx: &egui::Context, accum: &mut f32) -> i32 {
+    ctx.input(|i| {
+        for event in &i.events {
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+            } = event
+            {
+                if !(modifiers.ctrl || modifiers.command) {
+                    continue;
+                }
+                *accum += match unit {
+                    egui::MouseWheelUnit::Point => delta.y,
+                    egui::MouseWheelUnit::Line => delta.y * WHEEL_POINTS_PER_STEP,
+                    egui::MouseWheelUnit::Page => delta.y * WHEEL_POINTS_PER_STEP * 3.0,
+                };
+            }
+        }
+    });
+    let steps = (*accum / WHEEL_POINTS_PER_STEP).trunc();
+    *accum -= steps * WHEEL_POINTS_PER_STEP;
+    steps as i32
+}
 
 /// 左側檔案清單的搜尋框的識別碼（用來判斷使用者是否正在打字）
 const SEARCH_BOX_ID: &str = "ry_search_box";
@@ -309,9 +354,18 @@ fn decode_dynamic(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     reader.decode().map_err(|e| e.to_string())
 }
 
-/// 解碼一頁；萬一解碼器遇到損毀的檔案而 panic，只當成這一頁讀取失敗，不讓整個程式當掉
+#[cfg(test)]
 fn safe_decode_page(bytes: &[u8]) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
-    std::panic::catch_unwind(|| decode_page(bytes))
+    safe_decode_page_filtered(bytes, None)
+}
+
+/// 解碼一頁；萬一解碼器遇到損毀的檔案而 panic，只當成這一頁讀取失敗，不讓整個程式當掉。
+/// 靜態圖片另外套用縮放濾鏡（`None` 或未啟用就不套用）。
+fn safe_decode_page_filtered(
+    bytes: &[u8],
+    filter: Option<FilterSettings>,
+) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+    std::panic::catch_unwind(|| decode_page_filtered(bytes, filter))
         .unwrap_or_else(|_| Err("圖片檔案損毀，解碼時發生錯誤".to_string()))
 }
 
@@ -337,15 +391,25 @@ fn decoded_target_size(w: u32, h: u32) -> (u32, u32) {
     (scaled(w), scaled(h))
 }
 
-fn decode_image(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+fn decode_image(bytes: &[u8], filter: Option<FilterSettings>) -> Result<egui::ColorImage, String> {
     let img = decode_dynamic(bytes)?;
-    let (tw, th) = decoded_target_size(img.width(), img.height());
-    let img = if (tw, th) != (img.width(), img.height()) {
-        img.resize_exact(tw, th, image::imageops::FilterType::Triangle)
-    } else {
-        img
+    let rgba = match filter.filter(|f| f.enabled) {
+        Some(filter) => {
+            // 濾鏡指定的尺寸仍要經過貼圖與記憶體的安全上限，所以放大也不會超出原本的限制
+            let (fw, fh) = filter.target_size(img.width(), img.height());
+            let (tw, th) = decoded_target_size(fw, fh);
+            image_filter::resize(img.into_rgba8(), tw, th, filter.algo)
+        }
+        None => {
+            let (tw, th) = decoded_target_size(img.width(), img.height());
+            let img = if (tw, th) != (img.width(), img.height()) {
+                img.resize_exact(tw, th, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            img.into_rgba8()
+        }
     };
-    let rgba = img.into_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(
         size,
@@ -354,7 +418,16 @@ fn decode_image(bytes: &[u8]) -> Result<egui::ColorImage, String> {
 }
 
 /// 解出一頁的所有畫格：一般圖片只有一格；多畫格的 GIF 會回傳整段動畫
+#[cfg(test)]
 fn decode_page(bytes: &[u8]) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+    decode_page_filtered(bytes, None)
+}
+
+/// 濾鏡只套用在靜態圖片；多畫格的動畫照原樣回傳
+fn decode_page_filtered(
+    bytes: &[u8],
+    filter: Option<FilterSettings>,
+) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
     if bytes.starts_with(b"GIF8") {
         if let Some(frames) = decode_gif_frames(bytes) {
             return Ok(frames);
@@ -365,7 +438,7 @@ fn decode_page(bytes: &[u8]) -> Result<Vec<(egui::ColorImage, Duration)>, String
             return Ok(frames);
         }
     }
-    Ok(vec![(decode_image(bytes)?, Duration::ZERO)])
+    Ok(vec![(decode_image(bytes, filter)?, Duration::ZERO)])
 }
 
 /// 多畫格 GIF → 每個畫格的圖片與停留時間；單畫格或解不開時回傳 None（改走一般路徑）
@@ -649,6 +722,8 @@ struct PageJob {
     gen: u64,
     index: usize,
     source: PageSource,
+    /// 要套用的縮放濾鏡（PDF 與未啟用時為 `None`）
+    filter: Option<FilterSettings>,
 }
 
 struct PageResult {
@@ -765,9 +840,12 @@ fn render_pdf_page(
     ))
 }
 
-fn load_page_frames(source: PageSource) -> Result<Vec<(TiledImage, Duration)>, String> {
+fn load_page_frames(
+    source: PageSource,
+    filter: Option<FilterSettings>,
+) -> Result<Vec<(TiledImage, Duration)>, String> {
     // 切塊也在背景執行緒做，畫面執行緒只負責上傳貼圖
-    load_page_images(source).map(|frames| {
+    load_page_images(source, filter).map(|frames| {
         frames
             .into_iter()
             .map(|(image, delay)| (tile_image(image), delay))
@@ -775,7 +853,10 @@ fn load_page_frames(source: PageSource) -> Result<Vec<(TiledImage, Duration)>, S
     })
 }
 
-fn load_page_images(source: PageSource) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
+fn load_page_images(
+    source: PageSource,
+    filter: Option<FilterSettings>,
+) -> Result<Vec<(egui::ColorImage, Duration)>, String> {
     match source {
         PageSource::PdfPage { pdf, index } => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -786,7 +867,7 @@ fn load_page_images(source: PageSource) -> Result<Vec<(egui::ColorImage, Duratio
         }
         other => {
             let bytes = load_page_bytes(other)?;
-            safe_decode_page(&bytes)
+            safe_decode_page_filtered(&bytes, filter)
         }
     }
 }
@@ -824,12 +905,11 @@ fn spawn_page_workers(
             }
             // 讀檔 / 開 ZIP / 解碼任何一步 panic，都只讓這一頁失敗；
             // 否則 worker 會直接結束，且只有 PAGE_DECODE_WORKERS 個，死光後所有頁面會永遠停在「載入中」
-            let source = job.source;
-            let frames =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_page_frames(source)))
-                    .unwrap_or_else(
-                        |_| Err("讀取頁面時發生內部錯誤（檔案可能已損毀）".to_string()),
-                    );
+            let (source, filter) = (job.source, job.filter);
+            let frames = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                load_page_frames(source, filter)
+            }))
+            .unwrap_or_else(|_| Err("讀取頁面時發生內部錯誤（檔案可能已損毀）".to_string()));
             let sent = res_tx.send(PageResult {
                 gen: job.gen,
                 index: job.index,
@@ -2884,12 +2964,93 @@ fn copy_path_recursive(source: &Path, destination: &Path, depth: usize) -> Resul
     }
 }
 
+/// 把一個項目貼到 `dir`。回傳貼上後的路徑；剪下後貼回原本的資料夾等於沒有動作，回傳 `None`。
+fn paste_one(source: &Path, mode: ClipMode, dir: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(name) = source.file_name().map(|n| n.to_os_string()) else {
+        return Ok(None);
+    };
+    if std::fs::symlink_metadata(source).is_err() {
+        return Err("來源已經不存在".to_string());
+    }
+    if mode == ClipMode::Cut && source.parent() == Some(dir) {
+        return Ok(None);
+    }
+    let is_dir = source.is_dir();
+    if is_dir && dir.starts_with(source) {
+        return Err("不能把資料夾貼到它自己裡面".to_string());
+    }
+    let destination = unique_destination(dir, &name, is_dir);
+    let result = match mode {
+        ClipMode::Copy => copy_path_recursive(source, &destination, 0),
+        ClipMode::Cut => match std::fs::rename(source, &destination) {
+            Ok(()) => Ok(()),
+            // 不同磁碟無法直接搬移：先複製，成功後再把原本的移到資源回收桶
+            Err(_) => copy_path_recursive(source, &destination, 0)
+                .and_then(|()| move_to_recycle_bin(source)),
+        },
+    };
+    match result {
+        Ok(()) => Ok(Some(destination)),
+        Err(error) => {
+            // 清掉做到一半的結果，避免留下不完整的檔案
+            if std::fs::symlink_metadata(&destination).is_ok() {
+                let _ = if destination.is_dir() {
+                    std::fs::remove_dir_all(&destination)
+                } else {
+                    std::fs::remove_file(&destination)
+                };
+            }
+            Err(error)
+        }
+    }
+}
+
+/// 剪下／複製時放進系統剪貼簿的文字：每行一個路徑（貼上時用來確認剪貼簿沒有被換掉）
+fn clipboard_text(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 刪除確認視窗裡，多個項目時最多列出幾個檔名
+const DELETE_PREVIEW_NAMES: usize = 5;
+
+/// 提示訊息裡的項目名稱：一個項目時是檔名，多個時是「N 個項目」（顯示時再翻譯）
+fn items_name(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] => one
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| one.display().to_string()),
+        _ => items_count_message(paths.len()),
+    }
+}
+
+/// 「N 個項目」的繁體中文原文；畫面上由 `localize_message` 轉成目前的語言
+fn items_count_message(n: usize) -> String {
+    format!("{n} 個項目")
+}
+
+/// 「N 個項目」：依介面語言
+fn item_count_text(language: Language, n: usize) -> String {
+    match language {
+        Language::TraditionalChinese => format!("{n} 個項目"),
+        Language::SimplifiedChinese => format!("{n} 个项目"),
+        Language::English if n == 1 => "1 item".to_string(),
+        Language::English => format!("{n} items"),
+        Language::Japanese => format!("{n} 個の項目"),
+    }
+}
+
 /// 預覽模式的右鍵選單：開啟、刪除、剪下、複製、貼上
 fn file_context_menu(
     ui: &mut egui::Ui,
     language: Language,
     can_paste: bool,
     path: &Path,
+    targets: &[PathBuf],
     actions: &mut Vec<UiAction>,
 ) {
     // 選單文字不要換行：選單寬度跟著最長的項目走（英文、日文的文字比中文長）
@@ -2901,18 +3062,67 @@ fn file_context_menu(
     }
     ui.separator();
     if ui.button(tr(language, "刪除")).clicked() {
-        actions.push(UiAction::Delete(path.to_path_buf()));
+        actions.push(UiAction::Delete(targets.to_vec()));
         ui.close_menu();
     }
     ui.separator();
     if ui.button(tr(language, "剪下")).clicked() {
-        actions.push(UiAction::Cut(path.to_path_buf()));
+        actions.push(UiAction::Cut(targets.to_vec()));
         ui.close_menu();
     }
     if ui.button(tr(language, "複製")).clicked() {
-        actions.push(UiAction::Copy(path.to_path_buf()));
+        actions.push(UiAction::Copy(targets.to_vec()));
         ui.close_menu();
     }
+    if ui
+        .add_enabled(can_paste, egui::Button::new(tr(language, "貼上")))
+        .clicked()
+    {
+        actions.push(UiAction::Paste);
+        ui.close_menu();
+    }
+}
+
+/// 框選範圍 `band`（相對於縮圖區左上角）碰到哪些縮圖。只算到的那幾列，不用逐一檢查所有項目。
+fn thumbs_in_band(
+    band: egui::Rect,
+    cell_w: f32,
+    cell_h: f32,
+    cols: usize,
+    count: usize,
+) -> BTreeSet<usize> {
+    let mut covered = BTreeSet::new();
+    if band.width() <= 0.0 && band.height() <= 0.0 || cols == 0 || count == 0 {
+        return covered;
+    }
+    let first_row = (band.top() / cell_h).floor().max(0.0) as usize;
+    let last_row = (band.bottom() / cell_h).floor().max(0.0) as usize;
+    let first_col = (band.left() / cell_w).floor().max(0.0) as usize;
+    let last_col = ((band.right() / cell_w).floor().max(0.0) as usize).min(cols - 1);
+    if first_col >= cols {
+        return covered;
+    }
+    for row in first_row..=last_row {
+        for col in first_col..=last_col {
+            let index = row * cols + col;
+            if index >= count {
+                return covered;
+            }
+            covered.insert(index);
+        }
+    }
+    covered
+}
+
+/// 預覽模式空白處的右鍵選單：只有「貼上」
+fn empty_area_context_menu(
+    ui: &mut egui::Ui,
+    language: Language,
+    can_paste: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    ui.set_min_width(96.0);
     if ui
         .add_enabled(can_paste, egui::Button::new(tr(language, "貼上")))
         .clicked()
@@ -3781,6 +3991,82 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "隨系統") => "跟随系统",
         (Language::English, "隨系統") => "System",
         (Language::Japanese, "隨系統") => "システムに従う",
+        (Language::SimplifiedChinese, "濾鏡") => "滤镜",
+        (Language::English, "濾鏡") => "Filter",
+        (Language::Japanese, "濾鏡") => "フィルター",
+        (Language::SimplifiedChinese, "啟用濾鏡") => "启用滤镜",
+        (Language::English, "啟用濾鏡") => "Enable filter",
+        (Language::Japanese, "啟用濾鏡") => "フィルターを有効にする",
+        (Language::SimplifiedChinese, "縮放") => "缩放",
+        (Language::English, "縮放") => "Scale",
+        (Language::Japanese, "縮放") => "拡大縮小",
+        (Language::SimplifiedChinese, "寬度") => "宽度",
+        (Language::English, "寬度") => "Width",
+        (Language::Japanese, "寬度") => "幅",
+        (Language::SimplifiedChinese, "長度") => "长度",
+        (Language::English, "長度") => "Height",
+        (Language::Japanese, "長度") => "高さ",
+        (Language::SimplifiedChinese, "調整尺寸基準") => "调整尺寸基准",
+        (Language::English, "調整尺寸基準") => "Resize by",
+        (Language::Japanese, "調整尺寸基準") => "サイズ変更の基準",
+        (Language::SimplifiedChinese, "寬,長") => "宽,长",
+        (Language::English, "寬,長") => "Width, height",
+        (Language::Japanese, "寬,長") => "幅・高さ",
+        (Language::SimplifiedChinese, "寬") => "宽",
+        (Language::English, "寬") => "Width",
+        (Language::Japanese, "寬") => "幅",
+        (Language::SimplifiedChinese, "長") => "长",
+        (Language::English, "長") => "Height",
+        (Language::Japanese, "長") => "高さ",
+        (Language::SimplifiedChinese, "調整尺寸濾鏡") => "调整尺寸滤镜",
+        (Language::English, "調整尺寸濾鏡") => "Resize filter",
+        (Language::Japanese, "調整尺寸濾鏡") => "サイズ変更フィルター",
+        (Language::SimplifiedChinese, "相近像素演算法") => "相近像素算法",
+        (Language::English, "相近像素演算法") => "Nearest neighbor",
+        (Language::Japanese, "相近像素演算法") => "ニアレストネイバー法",
+        (Language::SimplifiedChinese, "HALFTONE演算法") => "HALFTONE算法",
+        (Language::English, "HALFTONE演算法") => "HALFTONE",
+        (Language::Japanese, "HALFTONE演算法") => "HALFTONE法",
+        (Language::SimplifiedChinese, "平均像素演算法") => "平均像素算法",
+        (Language::English, "平均像素演算法") => "Box average",
+        (Language::Japanese, "平均像素演算法") => "平均画素法",
+        (Language::SimplifiedChinese, "Lanczos3演算法") => "Lanczos3算法",
+        (Language::English, "Lanczos3演算法") => "Lanczos3",
+        (Language::Japanese, "Lanczos3演算法") => "Lanczos3法",
+        (Language::SimplifiedChinese, "三次補間演算法") => "三次插值算法",
+        (Language::English, "三次補間演算法") => "Bicubic",
+        (Language::Japanese, "三次補間演算法") => "バイキュービック法",
+        (Language::SimplifiedChinese, "線性補正演算法") => "线性插值算法",
+        (Language::English, "線性補正演算法") => "Bilinear",
+        (Language::Japanese, "線性補正演算法") => "バイリニア法",
+        (Language::SimplifiedChinese, "平均像素演算法+弱銳利化") => {
+            "平均像素算法+弱锐化"
+        }
+        (Language::English, "平均像素演算法+弱銳利化") => "Box average + light sharpen",
+        (Language::Japanese, "平均像素演算法+弱銳利化") => "平均画素法+弱シャープ",
+        (Language::SimplifiedChinese, "平均像素演算法+強銳利化") => {
+            "平均像素算法+强锐化"
+        }
+        (Language::English, "平均像素演算法+強銳利化") => "Box average + strong sharpen",
+        (Language::Japanese, "平均像素演算法+強銳利化") => "平均画素法+強シャープ",
+        (Language::SimplifiedChinese, "動畫、影片與 PDF 不套用濾鏡") => {
+            "动画、视频与 PDF 不套用滤镜"
+        }
+        (Language::English, "動畫、影片與 PDF 不套用濾鏡") => {
+            "Not applied to animations, videos or PDFs"
+        }
+        (Language::Japanese, "動畫、影片與 PDF 不套用濾鏡") => {
+            "アニメーション・動画・PDF には適用されません"
+        }
+        (Language::SimplifiedChinese, "縮放比例（Ctrl+滾輪調整，Ctrl+0 還原）") => {
+            "缩放比例（Ctrl+滚轮调整，Ctrl+0 还原）"
+        }
+        (Language::English, "縮放比例（Ctrl+滾輪調整，Ctrl+0 還原）") => {
+            "Zoom (Ctrl+wheel to change, Ctrl+0 to reset)"
+        }
+        (Language::Japanese, "縮放比例（Ctrl+滾輪調整，Ctrl+0 還原）") => {
+            "拡大率（Ctrl+ホイールで変更、Ctrl+0 で元に戻す）"
+        }
         _ => traditional,
     }
 }
@@ -3788,6 +4074,12 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
 /// Translate application-generated status and error strings at the UI boundary.
 /// File paths and decoder/library details are retained verbatim.
 fn localize_message(language: Language, message: &str) -> String {
+    if let Some(n) = message
+        .strip_suffix(" 個項目")
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        return item_count_text(language, n);
+    }
     const EXACT: &[&str] = &[
         "檔案太大，已略過",
         "已取消",
@@ -4085,6 +4377,12 @@ struct State {
     theme: ThemeChoice,
     /// 影片音量（0.0～1.0）；換影片或重開程式後沿用
     video_volume: Option<f32>,
+    /// 側邊欄是否顯示濾鏡面板（「檢視」選單）
+    show_filter: Option<bool>,
+    /// 濾鏡面板的高度（拖曳分隔線調整）
+    filter_panel_height: Option<f32>,
+    /// 圖片縮放濾鏡的設定
+    filter: FilterSettings,
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -4314,6 +4612,20 @@ impl State {
                     }
                     "language" => st.language = Language::from_code(v),
                     "theme" => st.theme = ThemeChoice::from_code(v),
+                    "show_filter" => st.show_filter = v.parse().ok(),
+                    "filter_panel_height" => {
+                        st.filter_panel_height = v.parse::<f32>().ok().filter(|n| n.is_finite())
+                    }
+                    "filter_enabled" => st.filter.enabled = v.parse().unwrap_or(st.filter.enabled),
+                    "filter_scale" => st.filter.scale = v.parse().unwrap_or(st.filter.scale),
+                    "filter_width" => st.filter.width = v.parse().unwrap_or(st.filter.width),
+                    "filter_height" => st.filter.height = v.parse().unwrap_or(st.filter.height),
+                    "filter_basis" => {
+                        st.filter.basis = FilterBasis::from_code(v).unwrap_or(st.filter.basis)
+                    }
+                    "filter_algo" => {
+                        st.filter.algo = FilterAlgo::from_code(v).unwrap_or(st.filter.algo)
+                    }
                     "video_volume" => {
                         st.video_volume = v
                             .parse::<f32>()
@@ -4331,6 +4643,7 @@ impl State {
             }
         }
         st.trim_pos();
+        st.filter = st.filter.clamped();
         st
     }
 
@@ -4390,6 +4703,19 @@ impl State {
         if let Some(v) = self.video_volume.filter(|n| n.is_finite()) {
             out.push_str(&format!("video_volume\t{}\n", v.clamp(0.0, 1.0)));
         }
+        if let Some(v) = self.show_filter {
+            out.push_str(&format!("show_filter\t{v}\n"));
+        }
+        if let Some(v) = self.filter_panel_height.filter(|n| n.is_finite()) {
+            out.push_str(&format!("filter_panel_height\t{v}\n"));
+        }
+        let filter = self.filter.clamped();
+        out.push_str(&format!("filter_enabled\t{}\n", filter.enabled));
+        out.push_str(&format!("filter_scale\t{}\n", filter.scale));
+        out.push_str(&format!("filter_width\t{}\n", filter.width));
+        out.push_str(&format!("filter_height\t{}\n", filter.height));
+        out.push_str(&format!("filter_basis\t{}\n", filter.basis.code()));
+        out.push_str(&format!("filter_algo\t{}\n", filter.algo.code()));
         // 依「最近使用」由舊到新寫出，下次載入就能還原新舊順序
         let mut recent: Vec<(&String, &(usize, u64))> = self.pos.iter().collect();
         recent.sort_by_key(|(_, (_, seq))| *seq);
@@ -4442,8 +4768,9 @@ enum ClipMode {
 
 /// 等待使用者確認的刪除要求
 struct DeleteRequest {
-    path: PathBuf,
-    /// 顯示給使用者看的檔名
+    /// 要刪除的項目（預覽模式可以多選；閱讀模式只有目前這一個）
+    paths: Vec<PathBuf>,
+    /// 顯示給使用者看的名稱：一個項目時是檔名，多個時是「N 個項目」
     name: String,
     /// 是不是在閱讀模式按 Delete 鍵觸發的（成功後要自動切到下一項）
     from_reading: bool,
@@ -4452,12 +4779,12 @@ struct DeleteRequest {
 enum UiAction {
     /// 開啟檔案（圖片 / 壓縮檔）
     Open(PathBuf),
-    /// 刪除（移到資源回收桶，會先詢問）
-    Delete(PathBuf),
+    /// 刪除（移到資源回收桶，會先詢問）；可以一次多個
+    Delete(Vec<PathBuf>),
     /// 剪下
-    Cut(PathBuf),
+    Cut(Vec<PathBuf>),
     /// 複製
-    Copy(PathBuf),
+    Copy(Vec<PathBuf>),
     /// 貼到目前瀏覽的資料夾
     Paste,
     /// 切到某個資料夾的縮圖瀏覽
@@ -4545,7 +4872,14 @@ struct App {
     thumb_gen: Arc<AtomicU64>,
     job_queue: Arc<JobQueue<ThumbJob>>,
     res_rx: Receiver<ThumbResult>,
+    /// 鍵盤游標所在的項目（方向鍵移動的起點）；有選取時它一定也在 `selection` 裡
     selected_thumb: Option<usize>,
+    /// 預覽模式選取的項目（Ctrl／Shift 點選或框選可以選多個）
+    selection: BTreeSet<usize>,
+    /// Shift+點選時，範圍選取的起點
+    select_anchor: Option<usize>,
+    /// 框選中：起點（相對於縮圖區內容左上角）與開始框選前就已選取的項目
+    rubber_band: Option<(egui::Vec2, BTreeSet<usize>)>,
     search_query: String,
     /// 壓縮檔內搜尋結果的快取：(搜尋字串, 書的代號, 符合的頁碼)
     archive_filter: Option<(String, u64, Arc<Vec<usize>>)>,
@@ -4567,7 +4901,7 @@ struct App {
     last_switch: Option<Instant>,
     notice: Option<(String, Instant)>,
     /// 預覽模式「剪下／複製」的項目（程式內部的剪貼簿，只在這個程式裡貼上）
-    file_clipboard: Option<(PathBuf, ClipMode)>,
+    file_clipboard: Option<(Vec<PathBuf>, ClipMode)>,
     /// 等待使用者按「刪除」確認的項目
     pending_delete: Option<DeleteRequest>,
     // GIF 動畫播放時鐘
@@ -4600,6 +4934,20 @@ struct App {
     video_volume: f32,
     // 延遲寫入閱讀進度（避免每翻一頁就寫一次硬碟）
     save_due: Option<Instant>,
+    /// 側邊欄是否顯示濾鏡面板
+    show_filter: bool,
+    /// 濾鏡設定最後一次變動的時間。停手一小段時間後才重新解碼，拖曳滑桿時不會每一幀都重解
+    filter_changed_at: Option<Instant>,
+    /// 閱讀畫面的縮放比例（%）；100 = 目前縮放模式的預設大小
+    reader_zoom: u32,
+    /// 上一次套用縮放比例時的縮放模式：切換符合視窗／寬度／原始大小時回到 100%
+    zoom_fit: Fit,
+    /// Ctrl+滾輪累積量（觸控板一次只送一點點，累積滿一格才縮放一次）
+    zoom_wheel_accum: f32,
+    /// 閱讀畫面捲動區上一幀的捲動位置；縮放時用它讓滑鼠下的位置保持不動
+    reader_scroll_offset: egui::Vec2,
+    /// 下一幀要套用的捲動位置（縮放後重新定位）
+    reader_scroll_target: Option<egui::Vec2>,
 }
 
 impl App {
@@ -4677,6 +5025,8 @@ impl App {
     fn new(arg: Option<PathBuf>, ctx: egui::Context) -> App {
         let state = State::load();
         apply_theme_choice(&ctx, state.theme);
+        // Ctrl+0／Ctrl+加減號原本會縮放整個介面；這些按鍵改給閱讀畫面與縮圖的縮放使用
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
         set_name_encoding_hint(state.language);
         let drive_roots_rx = spawn_drive_probe();
         let mut tree_roots = tree_roots_fast();
@@ -4689,6 +5039,7 @@ impl App {
         let cover_alone = state.cover_alone.unwrap_or(true);
         let fit = state.fit.unwrap_or(Fit::Window);
         let show_sidebar = state.show_sidebar.unwrap_or(true);
+        let show_filter = state.show_filter.unwrap_or(false);
         let video_volume = state.video_volume.unwrap_or(0.5).clamp(0.0, 1.0);
         let sort = SortSpec {
             key: state.sort_key.unwrap_or(SortKey::Name),
@@ -4752,6 +5103,9 @@ impl App {
             job_queue,
             res_rx,
             selected_thumb: None,
+            selection: BTreeSet::new(),
+            select_anchor: None,
+            rubber_band: None,
             search_query: String::new(),
             archive_filter: None,
             about_stats: None,
@@ -4765,7 +5119,7 @@ impl App {
             playback_interval_text: "1.0".to_string(),
             playback_error: None,
             about_open: false,
-            thumb_size: 170.0,
+            thumb_size: THUMB_SIZE_DEFAULT,
             nav_start: None,
             last_switch: None,
             notice: None,
@@ -4791,6 +5145,13 @@ impl App {
             video_seek_hold_target: None,
             video_volume,
             save_due: None,
+            show_filter,
+            filter_changed_at: None,
+            reader_zoom: 100,
+            zoom_fit: fit,
+            zoom_wheel_accum: 0.0,
+            reader_scroll_offset: egui::Vec2::ZERO,
+            reader_scroll_target: None,
         };
         app.remember_preferences();
         app.set_browse_dir(start_dir);
@@ -5018,7 +5379,7 @@ impl App {
         self.thumb_gen.fetch_add(1, SeqCst);
         self.job_queue.clear();
         self.thumbs.clear();
-        self.selected_thumb = None;
+        self.select_single(None);
         self.pending_select = None;
         self.list_seen = usize::MAX;
         // 掃描放到背景執行緒；只等一小段時間，等不到就先顯示「正在讀取」，完成後由 poll_browse_scan 接手
@@ -5093,9 +5454,56 @@ impl App {
                 .filter(|_| !self.entries.is_empty())
                 .map(|i| i.min(self.entries.len() - 1))
         });
-        if let Some(index) = target {
-            self.selected_thumb = Some(index);
+        self.select_single(target);
+        if target.is_some() {
             self.scroll_to_selected = true;
+        }
+    }
+
+    /// 只選取一個項目（或全部取消），並把它當成 Shift 範圍選取的起點
+    fn select_single(&mut self, index: Option<usize>) {
+        self.selected_thumb = index;
+        self.select_anchor = index;
+        self.selection.clear();
+        self.selection.extend(index);
+        self.rubber_band = None;
+    }
+
+    /// 選取 `anchor` 到 `to` 之間（含兩端）的所有項目；游標移到 `to`，起點不變
+    fn select_range(&mut self, anchor: usize, to: usize) {
+        self.selection.clear();
+        self.selection.extend(anchor.min(to)..=anchor.max(to));
+        self.selected_thumb = Some(to);
+        self.select_anchor = Some(anchor);
+    }
+
+    /// Ctrl+點選：切換這一個項目的選取狀態，其他已選取的保留
+    fn toggle_selected(&mut self, index: usize) {
+        if !self.selection.remove(&index) {
+            self.selection.insert(index);
+        }
+        self.selected_thumb = Some(index);
+        self.select_anchor = Some(index);
+    }
+
+    /// 預覽模式目前選取的路徑（依清單順序）
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selection
+            .iter()
+            .filter_map(|&i| self.entries.get(i))
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    /// 右鍵選單要處理的項目：點在已選取的項目上就是整組選取，否則只有點到的那一個
+    fn menu_targets(&self, index: usize) -> Vec<PathBuf> {
+        if self.selection.contains(&index) && self.selection.len() > 1 {
+            self.selected_paths()
+        } else {
+            self.entries
+                .get(index)
+                .map(|e| vec![e.path.clone()])
+                .unwrap_or_default()
         }
     }
 
@@ -5137,7 +5545,7 @@ impl App {
         };
         if let Some(name) = cur_name {
             if let Some(i) = self.entries.iter().position(|e| e.name == name) {
-                self.selected_thumb = Some(i);
+                self.select_single(Some(i));
             }
         }
         self.book = None;
@@ -5200,7 +5608,7 @@ impl App {
         self.playback_due = None;
         self.playback_key = None;
         sort_entries(&mut self.entries, self.sort);
-        self.selected_thumb = None;
+        self.select_single(None);
         // 開著資料夾時，頁面順序跟著排序走，並停留在原本那張
         if let (Some(Book::Folder { files }), Some(dir)) =
             (self.book.as_mut(), self.book_path.clone())
@@ -5398,13 +5806,13 @@ impl App {
         self.set_browse_dir(dir);
     }
 
-    fn request_delete(&mut self, path: PathBuf, from_reading: bool) {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string());
+    fn request_delete(&mut self, paths: Vec<PathBuf>, from_reading: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let name = items_name(&paths);
         self.pending_delete = Some(DeleteRequest {
-            path,
+            paths,
             name,
             from_reading,
         });
@@ -5419,7 +5827,7 @@ impl App {
             self.folder_file_at(self.page)
         };
         if let Some(path) = path {
-            self.request_delete(path, true);
+            self.request_delete(vec![path], true);
         }
     }
 
@@ -5429,7 +5837,29 @@ impl App {
             return;
         };
         let language = self.state.language;
-        let name = display_name(&request.name);
+        let name = if request.paths.len() > 1 {
+            item_count_text(language, request.paths.len())
+        } else {
+            display_name(&request.name)
+        };
+        // 多個項目時列出前幾個檔名，讓使用者確認選到的是哪些
+        let preview: Vec<String> = if request.paths.len() > 1 {
+            request
+                .paths
+                .iter()
+                .take(DELETE_PREVIEW_NAMES)
+                .map(|p| {
+                    display_name(
+                        &p.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let more = request.paths.len() > DELETE_PREVIEW_NAMES;
         let mut decision: Option<bool> = None;
         egui::Window::new(tr(language, "刪除確認"))
             .collapsible(false)
@@ -5445,6 +5875,12 @@ impl App {
                 ui.label(tr(language, prompt));
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(name).strong());
+                for file in &preview {
+                    ui.label(file);
+                }
+                if more {
+                    ui.label("…");
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button(tr(language, "刪除")).clicked() {
@@ -5480,17 +5916,47 @@ impl App {
             self.delete_while_reading(request);
             return;
         }
-        match move_to_recycle_bin(&request.path) {
-            Ok(()) => {
-                let index = self.entries.iter().position(|e| e.path == request.path);
-                self.forget_deleted_entry(&request.path);
-                self.reload_after_file_op(None, index);
-                self.notice = Some((
-                    format!("{MOVED_TO_BIN_PREFIX}{}", request.name),
-                    Instant::now(),
-                ));
+        // 逐一移到資源回收桶；某一個失敗（例如被別的程式占用）時其他的照常處理
+        let mut first_index: Option<usize> = None;
+        let mut deleted = 0usize;
+        let mut first_error: Option<String> = None;
+        for path in &request.paths {
+            match move_to_recycle_bin(path) {
+                Ok(()) => {
+                    let index = self.entries.iter().position(|e| &e.path == path);
+                    first_index = match (first_index, index) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    self.forget_deleted_entry(path);
+                    deleted += 1;
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        first_error = Some(if request.paths.len() > 1 {
+                            format!("{name}：{}", localize_message(self.state.language, &error))
+                        } else {
+                            error
+                        });
+                    }
+                }
             }
-            Err(error) => self.status = format!("無法刪除：{error}"),
+        }
+        if deleted > 0 {
+            self.reload_after_file_op(None, first_index);
+            let detail = if request.paths.len() > 1 {
+                items_count_message(deleted)
+            } else {
+                request.name.clone()
+            };
+            self.notice = Some((format!("{MOVED_TO_BIN_PREFIX}{detail}"), Instant::now()));
+        }
+        if let Some(error) = first_error {
+            self.status = format!("無法刪除：{error}");
         }
     }
 
@@ -5519,6 +5985,15 @@ impl App {
         self.thumbs.remove(path);
         if let Some(index) = self.entries.iter().position(|e| e.path == path) {
             self.entries.remove(index);
+            // 刪掉的項目之後的索引都往前移一格
+            let shift = |i: usize| if i > index { i - 1 } else { i };
+            self.selection = self
+                .selection
+                .iter()
+                .filter(|&&i| i != index)
+                .map(|&i| shift(i))
+                .collect();
+            self.select_anchor = self.select_anchor.filter(|&i| i != index).map(shift);
             self.selected_thumb = match self.selected_thumb {
                 Some(selected) if selected == index => {
                     if self.entries.is_empty() {
@@ -5527,9 +6002,12 @@ impl App {
                         Some(index.min(self.entries.len() - 1))
                     }
                 }
-                Some(selected) if selected > index => Some(selected - 1),
-                other => other,
+                Some(selected) => Some(shift(selected)),
+                None => None,
             };
+            if self.selection.is_empty() {
+                self.selection.extend(self.selected_thumb);
+            }
             self.list_seen = usize::MAX;
         }
     }
@@ -5537,7 +6015,9 @@ impl App {
     /// 閱讀模式刪除目前的圖片或影片。
     /// 成功：自動切到下一項；已是最後一項就回到預覽模式。失敗：留在原本的畫面。
     fn delete_while_reading(&mut self, request: DeleteRequest) {
-        let path = request.path;
+        let Some(path) = request.paths.first().cloned() else {
+            return;
+        };
         let is_video = self.video_player.is_some();
 
         // 先算出「下一項」（刪完要切過去的目標）：同資料夾的圖片與影片，依目前排序
@@ -5627,86 +6107,85 @@ impl App {
     fn clipboard_matches(&self, text: &str) -> bool {
         self.file_clipboard
             .as_ref()
-            .is_some_and(|(path, _)| path.to_string_lossy() == text.trim())
+            .is_some_and(|(paths, _)| clipboard_text(paths) == text.replace('\r', "").trim())
     }
 
-    fn clip_path(&mut self, ctx: &egui::Context, path: PathBuf, mode: ClipMode) {
+    fn clip_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, mode: ClipMode) {
+        if paths.is_empty() {
+            return;
+        }
         // 同時把路徑文字放進系統剪貼簿：egui 只有在剪貼簿裡有文字時才會送出 Ctrl／Cmd+V 的貼上事件，
         // 之後貼上時再比對這段文字，確認剪貼簿還沒有被別的東西取代
-        ctx.copy_text(path.to_string_lossy().to_string());
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+        ctx.copy_text(clipboard_text(&paths));
+        let name = items_name(&paths);
         let message = match mode {
             ClipMode::Copy => format!("已複製：{name}"),
             ClipMode::Cut => format!("已剪下：{name}"),
         };
-        self.file_clipboard = Some((path, mode));
+        self.file_clipboard = Some((paths, mode));
         self.notice = Some((message, Instant::now()));
     }
 
     /// 把「剪下／複製」的項目貼到目前瀏覽的資料夾
     fn paste_clipboard(&mut self) {
-        let Some((source, mode)) = self.file_clipboard.clone() else {
+        let Some((sources, mode)) = self.file_clipboard.clone() else {
             return;
         };
         let Some(dir) = self.browse_dir.clone() else {
             return;
         };
-        let Some(name) = source.file_name().map(|n| n.to_os_string()) else {
-            return;
-        };
-        if std::fs::symlink_metadata(&source).is_err() {
-            self.file_clipboard = None;
-            self.status = "無法貼上：來源已經不存在".to_string();
-            return;
-        }
-        if mode == ClipMode::Cut && source.parent() == Some(dir.as_path()) {
-            // 剪下後貼回原本的資料夾：等於沒有動作
-            self.file_clipboard = None;
-            return;
-        }
-        let is_dir = source.is_dir();
-        if is_dir && dir.starts_with(&source) {
-            self.status = "無法貼上：不能把資料夾貼到它自己裡面".to_string();
-            return;
-        }
-        let destination = unique_destination(&dir, &name, is_dir);
-        let result = match mode {
-            ClipMode::Copy => copy_path_recursive(&source, &destination, 0),
-            ClipMode::Cut => match std::fs::rename(&source, &destination) {
-                Ok(()) => Ok(()),
-                // 不同磁碟無法直接搬移：先複製，成功後再把原本的移到資源回收桶
-                Err(_) => copy_path_recursive(&source, &destination, 0)
-                    .and_then(|()| move_to_recycle_bin(&source)),
-            },
-        };
-        match result {
-            Ok(()) => {
-                if mode == ClipMode::Cut {
-                    self.file_clipboard = None;
+        let mut pasted: Vec<String> = Vec::new();
+        // 剪下時，已經搬走（或貼回原處而不需要動）的項目要從剪貼簿拿掉，其餘的留著可以再試
+        let mut remaining: Vec<PathBuf> = Vec::new();
+        let mut first_error: Option<String> = None;
+        for source in &sources {
+            match paste_one(source, mode, &dir) {
+                Ok(Some(destination)) => pasted.push(
+                    destination
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                ),
+                Ok(None) => {}
+                Err(error) => {
+                    if std::fs::symlink_metadata(source).is_ok() {
+                        remaining.push(source.clone());
+                    }
+                    if first_error.is_none() {
+                        first_error = Some(if sources.len() > 1 {
+                            let name = source
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            format!("{name}：{}", localize_message(self.state.language, &error))
+                        } else {
+                            error
+                        });
+                    }
                 }
-                let new_name = destination
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                // 貼上的項目就在目前資料夾裡：重新讀取資料夾（同一個資料夾不會被 set_browse_dir 重讀），
-                // 並選取剛貼上的項目
-                self.reload_after_file_op(Some(new_name.clone()), None);
-                self.notice = Some((format!("已貼上：{new_name}"), Instant::now()));
             }
-            Err(error) => {
-                // 清掉做到一半的結果，避免留下不完整的檔案
-                if std::fs::symlink_metadata(&destination).is_ok() {
-                    let _ = if destination.is_dir() {
-                        std::fs::remove_dir_all(&destination)
-                    } else {
-                        std::fs::remove_file(&destination)
-                    };
-                }
-                self.status = format!("無法貼上：{error}");
-            }
+        }
+        if mode == ClipMode::Cut {
+            self.file_clipboard = (!remaining.is_empty()).then_some((remaining, mode));
+        } else if sources
+            .iter()
+            .all(|s| std::fs::symlink_metadata(s).is_err())
+        {
+            self.file_clipboard = None;
+        }
+        if let Some(last) = pasted.last().cloned() {
+            // 貼上的項目就在目前資料夾裡：重新讀取資料夾（同一個資料夾不會被 set_browse_dir 重讀），
+            // 並選取最後貼上的項目
+            self.reload_after_file_op(Some(last.clone()), None);
+            let detail = if pasted.len() > 1 {
+                items_count_message(pasted.len())
+            } else {
+                last
+            };
+            self.notice = Some((format!("已貼上：{detail}"), Instant::now()));
+        }
+        if let Some(error) = first_error {
+            self.status = format!("無法貼上：{error}");
         }
     }
 
@@ -5816,6 +6295,154 @@ impl App {
 
     // ── 閱讀 ──
 
+    /// 這本書的頁面要套用的濾鏡。PDF 不套用（依顯示需要重新繪製的向量內容）。
+    fn page_filter(&self) -> Option<FilterSettings> {
+        let filter = self.state.filter;
+        (filter.enabled && !matches!(self.book, Some(Book::Pdf { .. }))).then_some(filter)
+    }
+
+    /// 目前顯示的內容是不是不套用濾鏡的類型（影片、PDF、動畫），是的話濾鏡面板鎖定不能調整
+    fn filter_locked(&self) -> bool {
+        if self.video_player.is_some() || matches!(self.book, Some(Book::Pdf { .. })) {
+            return true;
+        }
+        if self.book.is_none() {
+            return false;
+        }
+        // 雙頁模式時，相鄰那一頁是動畫也算
+        let pages = if self.spread {
+            vec![self.page, self.page + 1]
+        } else {
+            vec![self.page]
+        };
+        pages.iter().any(
+            |i| matches!(self.cache.get(i), Some(Slot::Ready(image)) if image.frames.len() > 1),
+        )
+    }
+
+    /// 濾鏡設定改了：停手一小段時間後重新解碼目前的頁面並存檔（拖曳滑桿時不會每一幀都重解）
+    fn apply_filter_change(&mut self, ctx: &egui::Context) {
+        let Some(changed_at) = self.filter_changed_at else {
+            return;
+        };
+        let wait = Duration::from_millis(250);
+        if changed_at.elapsed() < wait {
+            ctx.request_repaint_after(wait - changed_at.elapsed());
+            return;
+        }
+        self.filter_changed_at = None;
+        self.reset_pages();
+        self.state.save();
+        ctx.request_repaint();
+    }
+
+    /// 側邊欄的濾鏡面板（介面參考 MangaMeeya 的「調整尺寸濾鏡」）
+    fn filter_panel_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.state.language;
+        let locked = self.filter_locked();
+        let before = self.state.filter;
+        // 側邊欄可以拉得很窄：文字一律不換行，放不下時由捲軸處理
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.label(egui::RichText::new(tr(lang, "濾鏡")).strong());
+        if locked {
+            // 這行在捲動區外，英文版很長：讓它換行，免得把側邊欄撐寬
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(tr(lang, "動畫、影片與 PDF 不套用濾鏡")).weak(),
+                )
+                .wrap(),
+            );
+        }
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    let filter = &mut self.state.filter;
+                    ui.checkbox(&mut filter.enabled, tr(lang, "啟用濾鏡"));
+                    ui.spacing_mut().slider_width = 110.0;
+                    egui::Grid::new("filter-sizes")
+                        .num_columns(3)
+                        .spacing(egui::vec2(6.0, 4.0))
+                        .show(ui, |ui| {
+                            let rows = [
+                                (
+                                    "縮放",
+                                    &mut filter.scale,
+                                    image_filter::SCALE_RANGE,
+                                    filter.basis == FilterBasis::Scale,
+                                ),
+                                (
+                                    "寬度",
+                                    &mut filter.width,
+                                    image_filter::SIDE_RANGE,
+                                    matches!(
+                                        filter.basis,
+                                        FilterBasis::Width | FilterBasis::WidthHeight
+                                    ),
+                                ),
+                                (
+                                    "長度",
+                                    &mut filter.height,
+                                    image_filter::SIDE_RANGE,
+                                    matches!(
+                                        filter.basis,
+                                        FilterBasis::Height | FilterBasis::WidthHeight
+                                    ),
+                                ),
+                            ];
+                            for (label, value, range, enabled) in rows {
+                                ui.label(tr(lang, label));
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::DragValue::new(value).range(range.clone()),
+                                );
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::Slider::new(value, range).show_value(false),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(4.0);
+                    ui.label(tr(lang, "調整尺寸基準"));
+                    ui.indent("filter-basis-indent", |ui| {
+                        egui::Grid::new("filter-basis")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                for (n, basis) in FilterBasis::ALL.into_iter().enumerate() {
+                                    let label = match basis {
+                                        FilterBasis::Scale => "縮放",
+                                        FilterBasis::WidthHeight => "寬,長",
+                                        FilterBasis::Width => "寬",
+                                        FilterBasis::Height => "長",
+                                    };
+                                    ui.radio_value(&mut filter.basis, basis, tr(lang, label));
+                                    if n % 2 == 1 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    ui.label(tr(lang, "調整尺寸濾鏡"));
+                    ui.indent("filter-algo-indent", |ui| {
+                        for algo in FilterAlgo::ALL {
+                            ui.radio_value(&mut filter.algo, algo, tr(lang, algo.label()));
+                        }
+                    });
+                });
+            });
+        let after = self.state.filter;
+        if after != before {
+            if before.enabled || after.enabled {
+                // 有影響畫面才需要重新解碼
+                self.filter_changed_at = Some(Instant::now());
+            } else {
+                self.state.save();
+            }
+        }
+    }
+
     fn reset_pages(&mut self) {
         self.cache.clear();
         self.failed_info.clear();
@@ -5898,6 +6525,7 @@ impl App {
             None => {}
         }
         let gen = self.page_gen.load(SeqCst);
+        let filter = self.page_filter();
         let slot = match self.book.as_ref() {
             None => Slot::Failed("尚未開啟任何檔案".to_string()),
             Some(b) => match b.page_source(i, self.book_path.as_deref()) {
@@ -5906,6 +6534,7 @@ impl App {
                         gen,
                         index: i,
                         source,
+                        filter,
                     };
                     if self.page_tx.send(job).is_ok() {
                         Slot::Pending
@@ -6297,7 +6926,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(dir_text).color(egui::Color32::LIGHT_GRAY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut self.thumb_size, 100.0..=240.0).show_value(false));
+                ui.add(
+                    egui::Slider::new(&mut self.thumb_size, THUMB_SIZE_MIN..=THUMB_SIZE_MAX)
+                        .show_value(false),
+                );
                 ui.label(tr(self.state.language, "縮圖大小"));
             });
         });
@@ -6309,11 +6941,30 @@ impl App {
             } else {
                 "這個資料夾裡沒有支援的圖片或壓縮檔"
             };
+            // 空資料夾也能在空白處按右鍵貼上
+            let background = ui.interact(
+                ui.available_rect_before_wrap(),
+                ui.id().with("empty-folder-background"),
+                egui::Sense::click(),
+            );
+            background.context_menu(|ui| empty_area_context_menu(ui, lang, can_paste, actions));
             ui.centered_and_justified(|ui| {
-                ui.label(tr(self.state.language, message));
+                // 文字不可選取：可選取的標籤會吃掉整塊區域的點擊，右鍵選單就叫不出來
+                ui.add(egui::Label::new(tr(self.state.language, message)).selectable(false));
             });
             return;
         }
+
+        // Ctrl+滾輪：等於拖動「縮圖大小」滑桿（往上放大、往下縮小，範圍與滑桿相同）
+        if ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+            let steps = ctrl_wheel_steps(ui.ctx(), &mut self.zoom_wheel_accum);
+            if steps != 0 {
+                self.thumb_size = (self.thumb_size + steps as f32 * THUMB_SIZE_STEP)
+                    .clamp(THUMB_SIZE_MIN, THUMB_SIZE_MAX);
+            }
+        }
+        let (ctrl_down, shift_down) =
+            ui.input(|i| (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift));
 
         let cell_w = self.thumb_size + 24.0;
         let box_h = self.thumb_size * 0.75;
@@ -6330,10 +6981,16 @@ impl App {
         let previous_style = apply_page_scrollbar_style(ui);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            // 拖曳是用來框選的；ScrollArea 內建的「拖曳捲動」（觸控螢幕用）會搶走空白處的拖曳
+            .drag_to_scroll(false)
             .show_viewport(ui, |ui, viewport| {
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(avail_w, rows as f32 * cell_h),
-                    egui::Sense::hover(),
+                // 整個縮圖區（含最後一列之後的空白）是一塊可以點擊與拖曳的背景：
+                // 點空白處取消選取、右鍵叫出「貼上」、按住拖曳拉出框選。
+                // 背景要比縮圖先登記，縮圖才會蓋在上面優先接收點擊。
+                let content_h = (rows as f32 * cell_h).max(viewport.height());
+                let (rect, background) = ui.allocate_exact_size(
+                    egui::vec2(avail_w, content_h),
+                    egui::Sense::click_and_drag(),
                 );
                 // 用鍵盤移動選取時，捲動到選到的那一格
                 if self.scroll_to_selected {
@@ -6380,7 +7037,7 @@ impl App {
 
                         let resp =
                             ui.interact(cell, ui.id().with(("thumb", idx)), egui::Sense::click());
-                        let selected = self.selected_thumb == Some(idx);
+                        let selected = self.selection.contains(&idx);
                         if selected {
                             painter.rect_filled(
                                 cell.shrink(2.0),
@@ -6450,17 +7107,20 @@ impl App {
                         );
                         let label = display_name(&self.entries[idx].name);
                         let kind = self.entries[idx].kind;
-                        if self.selected_thumb == Some(idx) {
+                        // 只選一個時才展開完整檔名，多選時展開會蓋住其他選取的項目
+                        if self.selected_thumb == Some(idx) && self.selection.len() == 1 {
                             expanded_label = Some((idx, label_rect, label, kind));
                         } else {
                             Self::paint_thumbnail_label(&painter, label_rect, &label, kind, false);
                         }
 
-                        if resp.secondary_clicked() {
-                            self.selected_thumb = Some(idx);
+                        // 右鍵點在沒選取的項目上：改成只選它（和 Windows 檔案總管相同）
+                        if resp.secondary_clicked() && !self.selection.contains(&idx) {
+                            self.select_single(Some(idx));
                         }
                         resp.context_menu(|ui| {
-                            file_context_menu(ui, lang, can_paste, &path, actions);
+                            let targets = self.menu_targets(idx);
+                            file_context_menu(ui, lang, can_paste, &path, &targets, actions);
                         });
                         let clicked = resp.clicked();
                         let dbl = resp.double_clicked();
@@ -6471,11 +7131,15 @@ impl App {
                         if dbl {
                             actions.push(UiAction::Open(path));
                         } else if clicked {
-                            self.selected_thumb = if self.selected_thumb == Some(idx) {
-                                None
+                            // Ctrl+點選：加入或移除這一個；Shift+點選：從起點選到這裡；單純點選：只選這一個
+                            if ctrl_down {
+                                self.toggle_selected(idx);
+                            } else if shift_down {
+                                let anchor = self.select_anchor.unwrap_or(idx);
+                                self.select_range(anchor, idx);
                             } else {
-                                Some(idx)
-                            };
+                                self.select_single(Some(idx));
+                            }
                         }
                     }
                 }
@@ -6500,9 +7164,67 @@ impl App {
                         ui.id().with(("expanded-thumb-name", idx)),
                         egui::Sense::click(),
                     );
-                    if response.clicked() {
-                        self.selected_thumb = None;
+                    if response.double_clicked() {
+                        if let Some(entry) = self.entries.get(idx) {
+                            actions.push(UiAction::Open(entry.path.clone()));
+                        }
                     }
+                }
+
+                // ── 空白處：點擊取消選取、右鍵貼上、拖曳框選 ──
+                if background.clicked() && !ctrl_down && !shift_down {
+                    self.select_single(None);
+                }
+                background.context_menu(|ui| empty_area_context_menu(ui, lang, can_paste, actions));
+                if background.drag_started() {
+                    if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                        let base = if ctrl_down {
+                            self.selection.clone()
+                        } else {
+                            BTreeSet::new()
+                        };
+                        self.rubber_band = Some((origin - rect.min, base));
+                    }
+                }
+                if background.drag_stopped() {
+                    self.rubber_band = None;
+                }
+                if let (Some((start, base)), Some(pointer)) = (
+                    self.rubber_band.clone(),
+                    ui.input(|i| i.pointer.latest_pos()),
+                ) {
+                    // 拖到可見範圍的上下緣外時自動捲動
+                    let clip = ui.clip_rect();
+                    let scroll = if pointer.y > clip.bottom() {
+                        -(pointer.y - clip.bottom()).min(40.0)
+                    } else if pointer.y < clip.top() {
+                        (clip.top() - pointer.y).min(40.0)
+                    } else {
+                        0.0
+                    };
+                    if scroll != 0.0 {
+                        ui.scroll_with_delta(egui::vec2(0.0, scroll));
+                        ui.ctx().request_repaint();
+                    }
+                    let band = egui::Rect::from_two_pos(rect.min + start, pointer).intersect(rect);
+                    let covered = thumbs_in_band(
+                        band.translate(-rect.min.to_vec2()),
+                        cell_w,
+                        cell_h,
+                        cols,
+                        n,
+                    );
+                    self.selection = base.union(&covered).copied().collect();
+                    if let Some(&last) = covered.last() {
+                        self.selected_thumb = Some(last);
+                        self.select_anchor = covered.first().copied();
+                    }
+                    painter.rect(
+                        band,
+                        0.0,
+                        egui::Color32::from_rgba_unmultiplied(80, 80, 220, 50),
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 240)),
+                    );
                 }
             });
         restore_ui_style(ui, previous_style);
@@ -6827,7 +7549,7 @@ impl App {
                     || (self.book.is_none()
                         && self.video_player.is_none()
                         && self.loading.is_none()
-                        && self.selected_thumb == Some(entry_index));
+                        && self.selection.contains(&entry_index));
                 let mut clicked = false;
                 let mut double_clicked = false;
                 ui.horizontal(|ui| {
@@ -6837,7 +7559,8 @@ impl App {
                     double_clicked = resp.double_clicked();
                     if list_menu {
                         resp.context_menu(|ui| {
-                            file_context_menu(ui, lang, can_paste, &e.path, actions);
+                            let targets = self.menu_targets(entry_index);
+                            file_context_menu(ui, lang, can_paste, &e.path, &targets, actions);
                         });
                     }
                     let _ = resp.on_hover_ui(|ui| {
@@ -6848,10 +7571,11 @@ impl App {
                     self.list_seen = row;
                     if self.book.is_none() && self.video_player.is_none() && self.loading.is_none()
                     {
-                        self.selected_thumb = Some(entry_index);
+                        let path = e.path.clone();
+                        self.select_single(Some(entry_index));
                         self.scroll_to_selected = true;
                         if double_clicked {
-                            actions.push(UiAction::Open(e.path.clone()));
+                            actions.push(UiAction::Open(path));
                         }
                     } else {
                         actions.push(UiAction::Open(e.path.clone()));
@@ -7040,6 +7764,7 @@ impl eframe::App for App {
         self.poll_loading(ctx);
         self.poll_thumbs(ctx);
         self.poll_pages(ctx);
+        self.apply_filter_change(ctx);
 
         // ── 拖放開啟 ──
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
@@ -7107,6 +7832,21 @@ impl eframe::App for App {
             }
         }
 
+        // Ctrl+0（macOS 為 Cmd+0）：閱讀畫面回到預設大小；預覽模式的縮圖回到預設大小
+        if !dialog_open
+            && !typing_in_text
+            && ctx.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Num0)
+            })
+        {
+            if browsing {
+                self.thumb_size = THUMB_SIZE_DEFAULT;
+            } else {
+                self.reader_zoom = 100;
+                self.reader_scroll_target = Some(egui::Vec2::ZERO);
+            }
+        }
+
         // Delete：閱讀模式刪除目前的圖片或影片（會先跳出確認視窗）
         if key(egui::Key::Delete) && !browsing && self.loading.is_none() {
             self.request_reading_delete();
@@ -7129,26 +7869,26 @@ impl eframe::App for App {
                 }
                 (copy_event, cut_event, paste_text)
             });
-            let selected_path = self
-                .selected_thumb
-                .and_then(|i| self.entries.get(i))
-                .map(|e| e.path.clone());
             // macOS 的 Delete 鍵其實是 Backspace，「移到垃圾桶」的慣用快速鍵是 Cmd+Backspace
             let mac_delete = cfg!(target_os = "macos")
                 && ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.command);
             if key(egui::Key::Delete) || mac_delete {
-                if let Some(path) = selected_path.clone() {
-                    self.request_delete(path, false);
-                }
+                self.request_delete(self.selected_paths(), false);
             }
             if cut_event {
-                if let Some(path) = selected_path.clone() {
-                    self.clip_path(ctx, path, ClipMode::Cut);
-                }
+                self.clip_paths(ctx, self.selected_paths(), ClipMode::Cut);
             }
             if copy_event {
-                if let Some(path) = selected_path {
-                    self.clip_path(ctx, path, ClipMode::Copy);
+                self.clip_paths(ctx, self.selected_paths(), ClipMode::Copy);
+            }
+            // Ctrl+A（macOS 為 Cmd+A）：全選
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A))
+                && !self.entries.is_empty()
+            {
+                self.selection = (0..self.entries.len()).collect();
+                if self.selected_thumb.is_none() {
+                    self.selected_thumb = Some(0);
+                    self.select_anchor = Some(0);
                 }
             }
             // 只有在剪貼簿文字就是我們放進去的那一份時才貼上，避免使用者在別處複製了文字之後誤貼
@@ -7212,7 +7952,14 @@ impl eframe::App for App {
                 sel = Some(n - 1);
             }
             if sel != before {
-                self.selected_thumb = sel;
+                // Shift+方向鍵：從起點到新位置整段選取；沒按 Shift 就只選新位置那一個
+                match (sel, ctx.input(|i| i.modifiers.shift)) {
+                    (Some(to), true) => {
+                        let anchor = self.select_anchor.or(before).unwrap_or(to);
+                        self.select_range(anchor, to);
+                    }
+                    _ => self.select_single(sel),
+                }
                 self.scroll_to_selected = true;
             }
             if key(egui::Key::Enter) {
@@ -7607,6 +8354,18 @@ impl eframe::App for App {
                             self.state.show_sidebar = Some(self.show_sidebar);
                             self.state.save();
                         }
+                        // 濾鏡面板放在側邊欄裡：打開濾鏡時順便把側邊欄打開
+                        if ui
+                            .checkbox(&mut self.show_filter, tr(lang, "濾鏡"))
+                            .changed()
+                        {
+                            self.state.show_filter = Some(self.show_filter);
+                            if self.show_filter && !self.show_sidebar {
+                                self.show_sidebar = true;
+                                self.state.show_sidebar = Some(true);
+                            }
+                            self.state.save();
+                        }
                         ui.separator();
                         ui.checkbox(&mut self.spread, tr(lang, "雙頁並排  (S)"));
                         ui.checkbox(&mut self.cover_alone, tr(lang, "封面單獨顯示  (C)"));
@@ -7860,6 +8619,20 @@ impl eframe::App for App {
                             self.playback_button();
                         }
                     }
+                    // 縮放比例：閱讀圖片時是畫面的縮放，預覽模式是縮圖大小（預設大小為 100%）
+                    let zoom_percent = if self.book.is_some() && self.video_player.is_none() {
+                        Some(self.reader_zoom)
+                    } else if browsing {
+                        Some((self.thumb_size / THUMB_SIZE_DEFAULT * 100.0).round() as u32)
+                    } else {
+                        None
+                    };
+                    if let Some(percent) = zoom_percent {
+                        ui.label(format!("{percent}%")).on_hover_text(tr(
+                            self.state.language,
+                            "縮放比例（Ctrl+滾輪調整，Ctrl+0 還原）",
+                        ));
+                    }
                     ui.label(&status_text);
                 });
             });
@@ -8011,9 +8784,59 @@ impl eframe::App for App {
                             }
                         });
                         ui.separator();
-                        ui.push_id("files", |ui| {
-                            self.file_list_ui(ui, &mut actions);
-                        });
+                        if self.show_filter {
+                            // 檔案清單與濾鏡面板之間也有一條可以拖曳的分隔線
+                            let remaining = ui.available_height();
+                            let max_filter_height = (remaining - FILE_LIST_MIN_HEIGHT).max(120.0);
+                            let mut filter_height = self
+                                .state
+                                .filter_panel_height
+                                .unwrap_or(FILTER_PANEL_DEFAULT_HEIGHT)
+                                .clamp(120.0, max_filter_height);
+                            let list_height = (remaining - filter_height - 8.0).max(40.0);
+                            ui.push_id("files", |ui| {
+                                ui.allocate_ui(
+                                    egui::vec2(ui.available_width(), list_height),
+                                    |ui| {
+                                        ui.set_min_height(list_height);
+                                        self.file_list_ui(ui, &mut actions);
+                                    },
+                                );
+                            });
+                            let (split_rect, split_response) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 8.0),
+                                egui::Sense::drag(),
+                            );
+                            let active = split_response.hovered() || split_response.dragged();
+                            if active {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                            }
+                            let split_color = if active {
+                                ui.visuals().widgets.hovered.fg_stroke.color
+                            } else {
+                                ui.visuals().widgets.noninteractive.fg_stroke.color
+                            };
+                            ui.painter().line_segment(
+                                [split_rect.left_center(), split_rect.right_center()],
+                                egui::Stroke::new(1.0_f32, split_color),
+                            );
+                            if split_response.dragged() {
+                                // 往下拖：檔案清單變高、濾鏡面板變矮
+                                filter_height = (filter_height - split_response.drag_delta().y)
+                                    .clamp(120.0, max_filter_height);
+                                self.state.filter_panel_height = Some(filter_height);
+                            }
+                            if split_response.drag_stopped() {
+                                save_tree_height = true;
+                            }
+                            ui.push_id("filter", |ui| {
+                                self.filter_panel_ui(ui);
+                            });
+                        } else {
+                            ui.push_id("files", |ui| {
+                                self.file_list_ui(ui, &mut actions);
+                            });
+                        }
                     });
                 if save_tree_height {
                     self.state.save();
@@ -8067,7 +8890,14 @@ impl eframe::App for App {
                     });
                     // 滑鼠滾輪調整音量：往上滾加大、往下滾減小（每個滾輪刻度約 5%）
                     if ui.ui_contains_pointer() {
-                        let wheel = ui.input(|i| i.raw_scroll_delta.y);
+                        // Ctrl+滾輪是縮放用的，不要同時改音量
+                        let wheel = ui.input(|i| {
+                            if i.modifiers.ctrl || i.modifiers.command {
+                                0.0
+                            } else {
+                                i.raw_scroll_delta.y
+                            }
+                        });
                         if wheel != 0.0 {
                             let volume = (player.options.audio_volume.get() + wheel / 1000.0)
                                 .clamp(0.0, 1.0);
@@ -8112,13 +8942,41 @@ impl eframe::App for App {
                         0.0
                     };
                 let max_h = imgs.iter().map(|(_, s)| s.y).fold(0.0f32, f32::max);
-                let scale = match fit {
-                    Fit::Window => (panel.width() / total_w).min(panel.height() / max_h),
-                    Fit::Width => panel.width() / total_w,
-                    Fit::Original => 1.0,
-                };
+                // Ctrl+滾輪縮放：以目前縮放模式的大小為 100%，縮放時滑鼠下的位置保持不動。
+                // 切換符合視窗／寬度／原始大小時回到 100%。
+                if self.zoom_fit != fit {
+                    self.zoom_fit = fit;
+                    self.reader_zoom = 100;
+                }
+                if ui.rect_contains_pointer(panel) {
+                    let steps = ctrl_wheel_steps(ctx, &mut self.zoom_wheel_accum);
+                    let old = self.reader_zoom;
+                    let new = (old as i64 + steps as i64 * READER_ZOOM_STEP as i64)
+                        .clamp(READER_ZOOM_MIN as i64, READER_ZOOM_MAX as i64)
+                        as u32;
+                    if new != old {
+                        self.reader_zoom = new;
+                        if let Some(pointer) = ctx.input(|i| i.pointer.latest_pos()) {
+                            let under_pointer = pointer - panel.min;
+                            let ratio = new as f32 / old as f32;
+                            let target =
+                                (self.reader_scroll_offset + under_pointer) * ratio - under_pointer;
+                            self.reader_scroll_target = Some(target.max(egui::Vec2::ZERO));
+                        }
+                    }
+                }
+                let zoom = self.reader_zoom as f32 / 100.0;
+                let scale = zoom
+                    * match fit {
+                        Fit::Window => (panel.width() / total_w).min(panel.height() / max_h),
+                        Fit::Width => panel.width() / total_w,
+                        Fit::Original => 1.0,
+                    };
 
-                if fit == Fit::Window {
+                if fit == Fit::Window && self.reader_zoom == 100 {
+                    // 沒有放大縮小的「符合視窗」不需要捲軸
+                    self.reader_scroll_offset = egui::Vec2::ZERO;
+                    self.reader_scroll_target = None;
                     let (rect, page_response) =
                         ui.allocate_exact_size(panel.size(), egui::Sense::click());
                     paint_pages(
@@ -8147,9 +9005,12 @@ impl eframe::App for App {
                     let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
                     if reset_scroll {
                         area = area.scroll_offset(egui::Vec2::ZERO);
+                        self.reader_scroll_target = None;
+                    } else if let Some(target) = self.reader_scroll_target.take() {
+                        area = area.scroll_offset(target);
                     }
                     let previous_style = apply_page_scrollbar_style(ui);
-                    area.show(ui, |ui| {
+                    let output = area.show(ui, |ui| {
                         let size = egui::vec2(
                             (total_w * scale).max(panel.width()),
                             (max_h * scale).max(panel.height()),
@@ -8178,6 +9039,7 @@ impl eframe::App for App {
                             toggle_magnifier = true;
                         }
                     });
+                    self.reader_scroll_offset = output.state.offset;
                     restore_ui_style(ui, previous_style);
                 }
             });
@@ -8186,9 +9048,9 @@ impl eframe::App for App {
         for a in actions {
             match a {
                 UiAction::Open(p) => self.open_entry(p),
-                UiAction::Delete(p) => self.request_delete(p, false),
-                UiAction::Cut(p) => self.clip_path(ctx, p, ClipMode::Cut),
-                UiAction::Copy(p) => self.clip_path(ctx, p, ClipMode::Copy),
+                UiAction::Delete(paths) => self.request_delete(paths, false),
+                UiAction::Cut(paths) => self.clip_paths(ctx, paths, ClipMode::Cut),
+                UiAction::Copy(paths) => self.clip_paths(ctx, paths, ClipMode::Copy),
                 UiAction::Paste => self.paste_clipboard(),
                 UiAction::Browse(d) => self.browse_to(d),
                 UiAction::CloseBook => self.close_book(),
@@ -8603,6 +9465,50 @@ mod tests {
     }
 
     #[test]
+    fn rubber_band_covers_touched_cells_only() {
+        // 3 欄、每格 100×80，共 7 個項目（最後一列只有 1 個）
+        let band = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            thumbs_in_band(
+                egui::Rect::from_two_pos(egui::pos2(x0, y0), egui::pos2(x1, y1)),
+                100.0,
+                80.0,
+                3,
+                7,
+            )
+            .into_iter()
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(band(50.0, 40.0, 150.0, 100.0), [0, 1, 3, 4]);
+        // 往左上拖也一樣
+        assert_eq!(band(150.0, 100.0, 50.0, 40.0), [0, 1, 3, 4]);
+        // 拖到最後一列右邊的空白：不存在的項目不算
+        assert_eq!(band(150.0, 170.0, 290.0, 230.0), Vec::<usize>::new());
+        assert_eq!(band(0.0, 170.0, 290.0, 230.0), [6]);
+        // 拖過右側欄位以外的空白：只算到最後一欄
+        assert_eq!(band(250.0, 10.0, 900.0, 20.0), [2]);
+    }
+
+    #[test]
+    fn item_count_messages_are_localized() {
+        let message = format!("已移到資源回收桶：{}", items_count_message(3));
+        assert_eq!(
+            localize_message(Language::English, &message),
+            "Moved to the Recycle Bin: 3 items"
+        );
+        assert_eq!(
+            localize_message(Language::Japanese, &items_count_message(2)),
+            "2 個の項目"
+        );
+        assert_eq!(item_count_text(Language::English, 1), "1 item");
+        let one = [PathBuf::from("a").join("圖.png")];
+        assert_eq!(items_name(&one), "圖.png");
+        assert_eq!(
+            clipboard_text(&[PathBuf::from("x"), PathBuf::from("y")]),
+            "x\ny"
+        );
+    }
+
+    #[test]
     fn state_round_trips_and_keeps_recent_order() {
         let mut st = State {
             last_dir: Some(r"D:\漫畫\作品".to_string()),
@@ -8617,6 +9523,16 @@ mod tests {
             language: Language::Japanese,
             theme: ThemeChoice::Dark,
             video_volume: Some(0.35),
+            show_filter: Some(true),
+            filter_panel_height: Some(310.0),
+            filter: FilterSettings {
+                enabled: true,
+                scale: 75,
+                width: 1280,
+                height: 720,
+                basis: FilterBasis::WidthHeight,
+                algo: FilterAlgo::Halftone,
+            },
             ..State::default()
         };
         st.tree_expanded.insert(r"D:\漫畫".to_string());
@@ -8637,6 +9553,9 @@ mod tests {
         assert!(parsed.language == Language::Japanese);
         assert!(parsed.theme == ThemeChoice::Dark);
         assert_eq!(parsed.video_volume, Some(0.35));
+        assert_eq!(parsed.show_filter, Some(true));
+        assert_eq!(parsed.filter_panel_height, Some(310.0));
+        assert_eq!(parsed.filter, st.filter);
         assert!(parsed.tree_expanded.contains(r"D:\漫畫"));
         assert_eq!(parsed.pos.get(r"D:\a.zip").map(|p| p.0), Some(4));
         assert_eq!(parsed.pos.get(r"D:\b.zip").map(|p| p.0), Some(7));
