@@ -341,6 +341,7 @@ as declared by their package manifests.
 - **ffmpeg-the-third 2.0.1+ffmpeg-7.0**  WTFPL
   - License: `vendor/ffmpeg-the-third/LICENSE`
   - Locally modified; see the history of `vendor/ffmpeg-the-third/` for the changes.
+  - 2.1.0: in `software/resampling/context.rs`, the pre-FFmpeg-7 path of `Context::run` wraps the `Audio::alloc` call in `unsafe` again (compile fix for FFmpeg 6 headers; no behavior change for the FFmpeg 7.1.5 release build).
 
 The Registry package `ffmpeg-sys-the-third` is already listed above.
 

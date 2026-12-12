@@ -453,12 +453,17 @@ impl Context {
             #[cfg(ffmpeg_7_0)]
             set_output_layout(output, &self.output.channel_layout)?;
 
+            // FFmpeg 7 以前的路徑（CI 的 Ubuntu 系統 FFmpeg 6.1 會走到）：
+            // `Audio::alloc` 是 unsafe fn，上游原本就包在 unsafe 區塊內，本地修改縮小 unsafe 範圍時漏掉了。
+            // SAFETY: output 是空的 AVFrame（上面已確認 data[0] 為 null），由 av_frame_get_buffer 配置緩衝區。
             #[cfg(not(ffmpeg_7_0))]
-            output.alloc(
-                self.output.format,
-                input.samples(),
-                self.output.channel_layout,
-            );
+            unsafe {
+                output.alloc(
+                    self.output.format,
+                    input.samples(),
+                    self.output.channel_layout,
+                );
+            }
         }
         unsafe {
             (*output.as_mut_ptr()).sample_rate = self.output.rate as i32;
