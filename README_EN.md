@@ -41,15 +41,15 @@ Go to the GitHub Releases page and download the latest version.
 
 **Windows x64**
 
-1. Download `RY_MangaReader-v2.1.0-windows-x64.zip`.
+1. Download `RY_MangaReader-v2.2.0-windows-x64.zip`.
 2. Extract the ZIP archive.
 3. Run `RY_MangaReader.exe`.
 
 The Microsoft Visual C++ Redistributable (x64) is required. If the application reports that `VCRUNTIME140.dll` is missing, install the redistributable first.
 
-RY_MangaReader-v2.1.0-windows-x64.zip
+RY_MangaReader-v2.2.0-windows-x64.zip
 
-SHA-256: 8ec0b433ae437d42ce37894b6bfcc21bae9f8072035f5771a8c1f5af9b036fe7
+SHA-256: 580a62658e43f54e70dfeac924fa84202512a2437a2d54e670b64501ee3530e1
 
 ## User Interface
 

@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [2.2.0] - release date to be set
+## [2.2.0] - 2026-12-13
 
 ### New Features
 - **Image resize filter**: open it from **View → Filter**. The panel sits in the sidebar below the file list, and its height can be dragged.
@@ -24,6 +24,7 @@
 
 ### Bug Fixes
 - Opening a solid 7z archive containing a large non-image file such as a video (for example, 2.7 GB) closed the application after "Extracting…", and the archive had no thumbnail.
+- Some error messages (for example, a damaged PDF, a video that cannot be played, or too much non-image data in an archive) were shown in Traditional Chinese in the Simplified Chinese, English, and Japanese interfaces.
 
 ## [2.1.0] - 2026-12-12
 

@@ -160,11 +160,11 @@
 
 2.2.0 需要同步的位置：
 1. ~~`Cargo.toml` 的 `version`~~ 已改為 2.2.0，`Cargo.lock` 同步
-2. ~~`CHANGELOG.md`、`CHANGELOG_EN.md`~~ 已新增 2.2.0 區段（日期待發布時填入）
-3. `README.md`、`README_EN.md` 的下載檔名與 SHA-256：仍是 v2.1.0，**打包後再填**
+2. ~~`CHANGELOG.md`、`CHANGELOG_EN.md`~~ 已新增 2.2.0 區段，日期 2026-12-13
+3. ~~`README.md`、`README_EN.md` 的下載檔名與 SHA-256~~ 已填入 `RY_MangaReader-v2.2.0-windows-x64.zip` 與打包後的 SHA-256（2026-12-13）
 4. ~~README 功能說明~~ 已更新（濾鏡、多選、Ctrl+滾輪縮放、調整介面大小）
 5. ~~`fast_image_resize`（MIT OR Apache-2.0）的授權文件~~ 已處理：授權原文放進本機 `release/license-staging/licenses/rust-crates/registry-originals/fast_image_resize-6.2.0/`，`THIRD_PARTY_NOTICES.md` 相依清單、`docs/LICENSE_STATUS.md` 套件數已更新，`docs/SBOM.spdx.json` 以 2.2.0 重新產生
-6. 授權核對與打包：**發布時要做**，重新核對授權並更新 `RELEASE-LICENSES-APPROVED.txt`（目前的核准是 2.1.0 的），再執行 `package-windows.ps1`
+6. ~~授權核對與打包~~ 2026-12-13 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.2.0.txt`）：2.1.0 之後只新增 fast_image_resize（MIT OR Apache-2.0），它用到的 12 個套件授權原文都已在授權資料夾；FFmpeg 組態佐證與 2.1.0 完全相同（LGPL）；`cargo audit` 無漏洞。已執行 `package-windows.ps1` 與 `tools/make-release-windows.ps1`，發布資產在本機 `release/v2.2.0/`（ZIP、沿用 2.1.0 的 FFmpeg 原始碼包、`SHA256SUMS.txt`、`RELEASE_NOTES.md`）。**尚未推上 GitHub、尚未建立 Release**
 
 <details><summary>2.1.0 的紀錄</summary>
 
