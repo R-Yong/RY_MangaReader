@@ -152,7 +152,7 @@
 
 ---
 
-## 六、發布前最後一步
+## 六、發布前最後一步（2.2.0 已完成）
 
 這一項刻意排在所有 BUG 與功能之後，避免中途反覆調整版本號。
 
@@ -164,7 +164,8 @@
 3. ~~`README.md`、`README_EN.md` 的下載檔名與 SHA-256~~ 已填入 `RY_MangaReader-v2.2.0-windows-x64.zip` 與打包後的 SHA-256（2026-12-13）
 4. ~~README 功能說明~~ 已更新（濾鏡、多選、Ctrl+滾輪縮放、調整介面大小）
 5. ~~`fast_image_resize`（MIT OR Apache-2.0）的授權文件~~ 已處理：授權原文放進本機 `release/license-staging/licenses/rust-crates/registry-originals/fast_image_resize-6.2.0/`，`THIRD_PARTY_NOTICES.md` 相依清單、`docs/LICENSE_STATUS.md` 套件數已更新，`docs/SBOM.spdx.json` 以 2.2.0 重新產生
-6. ~~授權核對與打包~~ 2026-12-13 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.2.0.txt`）：2.1.0 之後只新增 fast_image_resize（MIT OR Apache-2.0），它用到的 12 個套件授權原文都已在授權資料夾；FFmpeg 組態佐證與 2.1.0 完全相同（LGPL）；`cargo audit` 無漏洞。已執行 `package-windows.ps1` 與 `tools/make-release-windows.ps1`，發布資產在本機 `release/v2.2.0/`（ZIP、沿用 2.1.0 的 FFmpeg 原始碼包、`SHA256SUMS.txt`、`RELEASE_NOTES.md`）。**尚未推上 GitHub、尚未建立 Release**
+6. ~~授權核對與打包~~ 2026-12-13 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.2.0.txt`）：2.1.0 之後只新增 fast_image_resize（MIT OR Apache-2.0），它用到的 12 個套件授權原文都已在授權資料夾；FFmpeg 組態佐證與 2.1.0 完全相同（LGPL）；`cargo audit` 無漏洞。已執行 `package-windows.ps1` 與 `tools/make-release-windows.ps1`，發布資產在本機 `release/v2.2.0/`（ZIP、沿用 2.1.0 的 FFmpeg 原始碼包、`SHA256SUMS.txt`、`RELEASE_NOTES.md`）。
+7. ~~發布~~ 2026-12-13 已發布：PR #9 合併（CI 的 fmt、clippy、audit、deny 全部通過），標籤 `2.2.0` 指向 `a02526e`，GitHub Release「RY MangaReader 2.2.0」附上 Windows ZIP、FFmpeg 原始碼包與 `SHA256SUMS.txt`，上傳後的 SHA-256 與本機一致
 
 <details><summary>2.1.0 的紀錄</summary>
 
