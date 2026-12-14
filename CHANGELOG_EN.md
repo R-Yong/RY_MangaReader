@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [2.3.0] - release date to be set
+## [2.3.0] - 2026-12-14
 
 ### New Features
 - **More image formats**: TIFF (including the CCITT G4 compression common in black-and-white scans), PSD / PSB (merged image), AVIF, JPEG XL, SVG / SVGZ (vector images, drawn at a resolution that suits the screen), and CLIP STUDIO PAINT .clip files (canvas preview). Formats are detected from the file header, so files with the wrong extension still open.
@@ -17,7 +17,6 @@
 - **Folder tree follows the current location**: when you open a file or change folders, the tree expands and scrolls to the current location. It can be turned off in the **View** menu. The tree's right-click menu adds **Collapse All**.
 
 ### Changes
-- The dot of the selected radio button (fit mode, sorting, language, theme, filter settings, and so on) is now blue.
 - Updated chrono to 0.4.46.
 
 ## [2.2.0] - 2026-12-13
