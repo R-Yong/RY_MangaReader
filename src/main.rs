@@ -3266,6 +3266,33 @@ fn item_count_text(language: Language, n: usize) -> String {
 }
 
 /// 預覽模式的右鍵選單：開啟、刪除、剪下、複製、貼上
+/// 單選鈕，選中的圓點畫成藍色。egui 的圓點與文字共用同一個顏色設定，
+/// 無法只改圓點，所以照常畫好之後在同一個位置蓋上藍色圓點，版面與操作完全不變。
+fn blue_radio_value<V: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    current: &mut V,
+    alternative: V,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    let response = ui.radio_value(current, alternative.clone(), text);
+    if *current == alternative && ui.is_rect_visible(response.rect) {
+        let (small_icon_rect, _) = ui.spacing().icon_rectangles(response.rect);
+        // 深色主題用較亮的藍，淺色主題用較深的藍，兩種背景上都看得清楚
+        let blue = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(90, 160, 255)
+        } else {
+            egui::Color32::from_rgb(30, 110, 230)
+        };
+        // 半徑比原本的圓點大一點點，蓋住反鋸齒邊緣的灰色
+        ui.painter().circle_filled(
+            small_icon_rect.center(),
+            small_icon_rect.width() / 3.0 + 0.5,
+            blue,
+        );
+    }
+    response
+}
+
 /// `favorite`：（目標裡有沒有還不在我的最愛的，有沒有已經在我的最愛的）
 fn file_context_menu(
     ui: &mut egui::Ui,
@@ -7628,7 +7655,7 @@ impl App {
                                         FilterBasis::Width => "寬",
                                         FilterBasis::Height => "長",
                                     };
-                                    ui.radio_value(&mut filter.basis, basis, tr(lang, label));
+                                    blue_radio_value(ui, &mut filter.basis, basis, tr(lang, label));
                                     if n % 2 == 1 {
                                         ui.end_row();
                                     }
@@ -7639,7 +7666,7 @@ impl App {
                     ui.label(tr(lang, "調整尺寸濾鏡"));
                     ui.indent("filter-algo-indent", |ui| {
                         for algo in FilterAlgo::ALL {
-                            ui.radio_value(&mut filter.algo, algo, tr(lang, algo.label()));
+                            blue_radio_value(ui, &mut filter.algo, algo, tr(lang, algo.label()));
                         }
                     });
                     ui.separator();
@@ -9706,9 +9733,14 @@ impl eframe::App for App {
                         ui.checkbox(&mut self.cover_alone, tr(lang, "封面單獨顯示  (C)"));
                         ui.checkbox(&mut self.rtl, tr(lang, "雙頁由右至左排列  (R)"));
                         ui.separator();
-                        ui.radio_value(&mut self.fit, Fit::Window, tr(lang, "符合視窗  (1)"));
-                        ui.radio_value(&mut self.fit, Fit::Width, tr(lang, "符合寬度  (2)"));
-                        ui.radio_value(&mut self.fit, Fit::Original, tr(lang, "原始大小  (3)"));
+                        blue_radio_value(ui, &mut self.fit, Fit::Window, tr(lang, "符合視窗  (1)"));
+                        blue_radio_value(ui, &mut self.fit, Fit::Width, tr(lang, "符合寬度  (2)"));
+                        blue_radio_value(
+                            ui,
+                            &mut self.fit,
+                            Fit::Original,
+                            tr(lang, "原始大小  (3)"),
+                        );
                         ui.separator();
                         if ui.button(tr(lang, "全螢幕  (F11)")).clicked() {
                             toggle_fullscreen = true;
@@ -9740,41 +9772,65 @@ impl eframe::App for App {
                     ui.menu_button(tr(lang, "排序"), |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.set_min_width(180.0);
-                        ui.radio_value(&mut self.sort.key, SortKey::Name, tr(lang, "依檔名"));
-                        ui.radio_value(&mut self.sort.key, SortKey::Type, tr(lang, "依類型"));
-                        ui.radio_value(
+                        blue_radio_value(ui, &mut self.sort.key, SortKey::Name, tr(lang, "依檔名"));
+                        blue_radio_value(ui, &mut self.sort.key, SortKey::Type, tr(lang, "依類型"));
+                        blue_radio_value(
+                            ui,
                             &mut self.sort.key,
                             SortKey::Modified,
                             tr(lang, "依修改日期"),
                         );
-                        ui.radio_value(&mut self.sort.key, SortKey::Size, tr(lang, "依檔案大小"));
+                        blue_radio_value(
+                            ui,
+                            &mut self.sort.key,
+                            SortKey::Size,
+                            tr(lang, "依檔案大小"),
+                        );
                         ui.separator();
-                        ui.radio_value(&mut self.sort.asc, true, tr(lang, "遞增"));
-                        ui.radio_value(&mut self.sort.asc, false, tr(lang, "遞減"));
+                        blue_radio_value(ui, &mut self.sort.asc, true, tr(lang, "遞增"));
+                        blue_radio_value(ui, &mut self.sort.asc, false, tr(lang, "遞減"));
                     });
                     ui.menu_button(tr(lang, "語言"), |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.set_min_width(140.0);
                         let names = lang.language_names();
-                        ui.radio_value(
+                        blue_radio_value(
+                            ui,
                             &mut self.state.language,
                             Language::TraditionalChinese,
                             names[0],
                         );
-                        ui.radio_value(
+                        blue_radio_value(
+                            ui,
                             &mut self.state.language,
                             Language::SimplifiedChinese,
                             names[1],
                         );
-                        ui.radio_value(&mut self.state.language, Language::English, names[2]);
-                        ui.radio_value(&mut self.state.language, Language::Japanese, names[3]);
+                        blue_radio_value(ui, &mut self.state.language, Language::English, names[2]);
+                        blue_radio_value(
+                            ui,
+                            &mut self.state.language,
+                            Language::Japanese,
+                            names[3],
+                        );
                     });
                     ui.menu_button(tr(lang, "佈景主題"), |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.set_min_width(120.0);
-                        ui.radio_value(&mut self.state.theme, ThemeChoice::Light, tr(lang, "淺色"));
-                        ui.radio_value(&mut self.state.theme, ThemeChoice::Dark, tr(lang, "深色"));
-                        ui.radio_value(
+                        blue_radio_value(
+                            ui,
+                            &mut self.state.theme,
+                            ThemeChoice::Light,
+                            tr(lang, "淺色"),
+                        );
+                        blue_radio_value(
+                            ui,
+                            &mut self.state.theme,
+                            ThemeChoice::Dark,
+                            tr(lang, "深色"),
+                        );
+                        blue_radio_value(
+                            ui,
                             &mut self.state.theme,
                             ThemeChoice::System,
                             tr(lang, "隨系統"),
