@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! 圖片縮放濾鏡（F-01）。介面參考 MangaMeeya 的「調整尺寸濾鏡」。
+//! 另含明度調整（F-09：亮度、對比、Gamma、自動色階），縮放之後以查表方式套用。
 //!
 //! 濾鏡在背景執行緒「解碼之後、切塊上傳貼圖之前」套用，原始檔案不會被改動。
 //! 動畫（GIF／動態 WebP）、影片、PDF 不套用：動畫每格都重算太耗記憶體，
@@ -16,6 +17,12 @@ use std::ops::RangeInclusive;
 pub const SCALE_RANGE: RangeInclusive<u32> = 10..=400;
 /// 寬度／長度（像素）可設定的範圍。實際輸出仍受 `MAX_TEXTURE_SIDE` 等安全上限再限制一次。
 pub const SIDE_RANGE: RangeInclusive<u32> = 16..=8192;
+/// 明度濾鏡：亮度與對比（-100～100，0 為不變）、Gamma（百分比，100 = 1.0）
+pub const BRIGHTNESS_RANGE: RangeInclusive<i32> = -100..=100;
+pub const CONTRAST_RANGE: RangeInclusive<i32> = -100..=100;
+pub const GAMMA_RANGE: RangeInclusive<u32> = 20..=500;
+/// 自動色階時，最暗與最亮各略過多少比例的像素（掃描雜點不影響結果）
+const AUTO_LEVELS_CLIP: f64 = 0.005;
 
 /// 依哪個值決定輸出尺寸
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,6 +130,14 @@ pub struct FilterSettings {
     pub height: u32,
     pub basis: FilterBasis,
     pub algo: FilterAlgo,
+    /// 明度濾鏡（和縮放各自開關）。舊掃描本常偏灰偏暗，用來拉回對比。
+    pub tone_enabled: bool,
+    pub brightness: i32,
+    pub contrast: i32,
+    /// Gamma × 100。大於 100 讓中間調變亮，小於 100 變暗。
+    pub gamma: u32,
+    /// 自動色階：依每張圖自己的明暗分布，把最暗拉到黑、最亮拉到白
+    pub auto_levels: bool,
 }
 
 impl Default for FilterSettings {
@@ -134,6 +149,11 @@ impl Default for FilterSettings {
             height: 480,
             basis: FilterBasis::Scale,
             algo: FilterAlgo::BoxAverage,
+            tone_enabled: false,
+            brightness: 0,
+            contrast: 0,
+            gamma: 100,
+            auto_levels: false,
         }
     }
 }
@@ -144,7 +164,25 @@ impl FilterSettings {
         self.scale = self.scale.clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end());
         self.width = self.width.clamp(*SIDE_RANGE.start(), *SIDE_RANGE.end());
         self.height = self.height.clamp(*SIDE_RANGE.start(), *SIDE_RANGE.end());
+        self.brightness = self
+            .brightness
+            .clamp(*BRIGHTNESS_RANGE.start(), *BRIGHTNESS_RANGE.end());
+        self.contrast = self
+            .contrast
+            .clamp(*CONTRAST_RANGE.start(), *CONTRAST_RANGE.end());
+        self.gamma = self.gamma.clamp(*GAMMA_RANGE.start(), *GAMMA_RANGE.end());
         self
+    }
+
+    /// 明度濾鏡是否真的會改變畫面（全部為預設值時跳過，省下整張圖的計算）
+    pub fn tone_active(&self) -> bool {
+        let s = self.clamped();
+        s.tone_enabled && (s.brightness != 0 || s.contrast != 0 || s.gamma != 100 || s.auto_levels)
+    }
+
+    /// 縮放或明度任一個有開，這一頁就要套用濾鏡
+    pub fn any_active(&self) -> bool {
+        self.enabled || self.tone_active()
     }
 
     /// 依設定算出原圖 `w × h` 要輸出成多大（至少 1 × 1，長寬比不變）。
@@ -213,6 +251,85 @@ fn resize_straight_alpha(
     }
 }
 
+/// 套用明度濾鏡（只改 RGB，透明度不變）。順序：自動色階 → 亮度 → 對比 → Gamma。
+/// 全部換算成一張 256 格的對照表，800 萬像素的圖也只要幾毫秒。
+pub fn apply_tone(image: &mut RgbaImage, settings: &FilterSettings) {
+    let s = settings.clamped();
+    if !s.tone_active() {
+        return;
+    }
+    let (lo, hi) = if s.auto_levels {
+        auto_levels_range(image)
+    } else {
+        (0.0, 1.0)
+    };
+    let brightness = s.brightness as f64 / 200.0; // ±100 → ±0.5
+    let c = s.contrast as f64 / 100.0;
+    // 對比 +100 約為 10 倍斜率、-100 變成全灰
+    let contrast = if c >= 0.0 {
+        1.0 / (1.0 - c * 0.9)
+    } else {
+        1.0 + c
+    };
+    let inv_gamma = 100.0 / s.gamma as f64;
+    let mut lut = [0u8; 256];
+    for (i, out) in lut.iter_mut().enumerate() {
+        let mut x = i as f64 / 255.0;
+        x = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+        x = (x + brightness).clamp(0.0, 1.0);
+        x = ((x - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+        x = x.powf(inv_gamma);
+        *out = (x * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    for p in image.pixels_mut() {
+        for c in 0..3 {
+            p[c] = lut[p[c] as usize];
+        }
+    }
+}
+
+/// 自動色階的輸入範圍（0～1）：用亮度分布，略過最暗與最亮各 0.5%。
+/// 三個色版用同一個範圍，顏色才不會偏移。透明像素不計入。
+fn auto_levels_range(image: &RgbaImage) -> (f64, f64) {
+    let mut hist = [0u64; 256];
+    let mut total = 0u64;
+    for p in image.pixels() {
+        if p[3] == 0 {
+            continue;
+        }
+        let y = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+        hist[y.min(255) as usize] += 1;
+        total += 1;
+    }
+    if total == 0 {
+        return (0.0, 1.0);
+    }
+    let clip = (total as f64 * AUTO_LEVELS_CLIP) as u64;
+    let mut acc = 0;
+    let lo = hist
+        .iter()
+        .position(|&n| {
+            acc += n;
+            acc > clip
+        })
+        .unwrap_or(0);
+    acc = 0;
+    let hi = 255
+        - hist
+            .iter()
+            .rev()
+            .position(|&n| {
+                acc += n;
+                acc > clip
+            })
+            .unwrap_or(0);
+    // 幾乎單色的圖（例如全白頁）不拉伸，避免把雜點放大成滿版
+    if hi <= lo + 16 {
+        return (0.0, 1.0);
+    }
+    (lo as f64 / 255.0, hi as f64 / 255.0)
+}
+
 /// 把顏色乘上透明度（四捨五入）
 fn premultiply(mut image: RgbaImage) -> RgbaImage {
     for p in image.pixels_mut() {
@@ -268,7 +385,74 @@ mod tests {
             height: 200,
             basis,
             algo: FilterAlgo::BoxAverage,
+            ..FilterSettings::default()
         }
+    }
+
+    fn gray_image(values: &[u8]) -> RgbaImage {
+        RgbaImage::from_fn(values.len() as u32, 1, |x, _| {
+            let v = values[x as usize];
+            image::Rgba([v, v, v, 255])
+        })
+    }
+
+    fn tone(f: impl FnOnce(&mut FilterSettings)) -> FilterSettings {
+        let mut s = FilterSettings {
+            tone_enabled: true,
+            ..FilterSettings::default()
+        };
+        f(&mut s);
+        s
+    }
+
+    #[test]
+    fn neutral_tone_leaves_image_unchanged() {
+        let original = gray_image(&[0, 37, 128, 200, 255]);
+        let mut image = original.clone();
+        apply_tone(&mut image, &tone(|_| {}));
+        assert_eq!(image, original);
+        // 沒有勾選「啟用」時，數值不是預設也不套用
+        let mut image = original.clone();
+        let mut s = tone(|s| s.brightness = 50);
+        s.tone_enabled = false;
+        apply_tone(&mut image, &s);
+        assert_eq!(image, original);
+    }
+
+    #[test]
+    fn tone_adjustments_move_values_in_expected_direction() {
+        let base = gray_image(&[64, 128, 192]);
+        let run = |s: FilterSettings| {
+            let mut image = base.clone();
+            apply_tone(&mut image, &s);
+            image.pixels().map(|p| p[0]).collect::<Vec<_>>()
+        };
+        let brighter = run(tone(|s| s.brightness = 40));
+        assert!(brighter.iter().zip([64, 128, 192]).all(|(a, b)| *a > b));
+        let more_contrast = run(tone(|s| s.contrast = 50));
+        assert!(more_contrast[0] < 64 && more_contrast[2] > 192);
+        assert_eq!(more_contrast[1], 128);
+        let gamma_up = run(tone(|s| s.gamma = 200));
+        assert!(gamma_up[1] > 128);
+        // 透明度不受影響
+        let mut image = RgbaImage::from_pixel(1, 1, image::Rgba([100, 100, 100, 77]));
+        apply_tone(&mut image, &tone(|s| s.brightness = 100));
+        assert_eq!(image.get_pixel(0, 0)[3], 77);
+    }
+
+    #[test]
+    fn auto_levels_stretches_a_dull_scan() {
+        // 偏灰的掃描：最暗 60、最亮 200
+        let values: Vec<u8> = (0..=140).map(|v| 60 + v as u8).collect();
+        let mut image = gray_image(&values);
+        apply_tone(&mut image, &tone(|s| s.auto_levels = true));
+        let out: Vec<u8> = image.pixels().map(|p| p[0]).collect();
+        assert!(out[0] <= 3, "darkest becomes black: {}", out[0]);
+        assert!(*out.last().unwrap() >= 252, "lightest becomes white");
+        // 單色頁不拉伸
+        let mut flat = gray_image(&[250; 50]);
+        apply_tone(&mut flat, &tone(|s| s.auto_levels = true));
+        assert!(flat.pixels().all(|p| p[0] == 250));
     }
 
     #[test]

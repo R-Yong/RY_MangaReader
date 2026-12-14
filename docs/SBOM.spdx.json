@@ -3,9 +3,9 @@
  "dataLicense": "CC0-1.0",
  "SPDXID": "SPDXRef-DOCUMENT",
  "name": "RY MangaReader 2.2.0 SBOM",
- "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.2.0-1514fabe0c941bc3",
+ "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.2.0-45cb49ec33005390",
  "creationInfo": {
-  "created": "2026-12-12T12:18:04Z",
+  "created": "2026-12-14T01:30:04Z",
   "creators": [
    "Tool: tools_gen_sbom.py (generated from Cargo.lock)"
   ],
@@ -897,10 +897,10 @@
    ]
   },
   {
-   "SPDXID": "SPDXRef-Package-chrono-0.4.45",
+   "SPDXID": "SPDXRef-Package-chrono-0.4.46",
    "name": "chrono",
-   "versionInfo": "0.4.45",
-   "downloadLocation": "https://crates.io/api/v1/crates/chrono/0.4.45/download",
+   "versionInfo": "0.4.46",
+   "downloadLocation": "https://crates.io/api/v1/crates/chrono/0.4.46/download",
    "filesAnalyzed": false,
    "licenseConcluded": "NOASSERTION",
    "licenseDeclared": "NOASSERTION",
@@ -909,13 +909,13 @@
     {
      "referenceCategory": "PACKAGE-MANAGER",
      "referenceType": "purl",
-     "referenceLocator": "pkg:cargo/chrono@0.4.45"
+     "referenceLocator": "pkg:cargo/chrono@0.4.46"
     }
    ],
    "checksums": [
     {
      "algorithm": "SHA256",
-     "checksumValue": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+     "checksumValue": "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
     }
    ]
   },
@@ -1261,6 +1261,29 @@
     {
      "algorithm": "SHA256",
      "checksumValue": "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-crunchy-0.2.4",
+   "name": "crunchy",
+   "versionInfo": "0.2.4",
+   "downloadLocation": "https://crates.io/api/v1/crates/crunchy/0.2.4/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/crunchy@0.2.4"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
     }
    ]
   },
@@ -1788,6 +1811,52 @@
    ]
   },
   {
+   "SPDXID": "SPDXRef-Package-fallible-iterator-0.3.0",
+   "name": "fallible-iterator",
+   "versionInfo": "0.3.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/fallible-iterator/0.3.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/fallible-iterator@0.3.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-fallible-streaming-iterator-0.1.9",
+   "name": "fallible-streaming-iterator",
+   "versionInfo": "0.1.9",
+   "downloadLocation": "https://crates.io/api/v1/crates/fallible-streaming-iterator/0.1.9/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/fallible-streaming-iterator@0.1.9"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+    }
+   ]
+  },
+  {
    "SPDXID": "SPDXRef-Package-fast-image-resize-6.2.0",
    "name": "fast_image_resize",
    "versionInfo": "6.2.0",
@@ -1830,6 +1899,29 @@
     {
      "algorithm": "SHA256",
      "checksumValue": "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-fax-0.2.7",
+   "name": "fax",
+   "versionInfo": "0.2.7",
+   "downloadLocation": "https://crates.io/api/v1/crates/fax/0.2.7/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/fax@0.2.7"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
     }
    ]
   },
@@ -2491,6 +2583,29 @@
     {
      "algorithm": "SHA256",
      "checksumValue": "6b17e70c989c36bad147b27a58d148c0741c51448aa5653436547323e524d0ab"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-half-2.7.1",
+   "name": "half",
+   "versionInfo": "2.7.1",
+   "downloadLocation": "https://crates.io/api/v1/crates/half/2.7.1/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/half@2.7.1"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
     }
    ]
   },
@@ -3254,6 +3369,305 @@
    ]
   },
   {
+   "SPDXID": "SPDXRef-Package-jxl-bitstream-1.1.0",
+   "name": "jxl-bitstream",
+   "versionInfo": "1.1.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-bitstream/1.1.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-bitstream@1.1.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "b480e752277e29eb4054f69546887a9b84656fe78c08f54ba5850ced98a378fe"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-coding-1.0.1",
+   "name": "jxl-coding",
+   "versionInfo": "1.0.1",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-coding/1.0.1/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-coding@1.0.1"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "cd972bcd125e776f1eb241ac50e39f956095a1c2770c64736c968f8946bd9a3c"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-color-0.11.0",
+   "name": "jxl-color",
+   "versionInfo": "0.11.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-color/0.11.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-color@0.11.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "f316b1358c1711755b3ee8e8cb5c4a1dad12e796233088a7a513440782de80b2"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-frame-0.13.3",
+   "name": "jxl-frame",
+   "versionInfo": "0.13.3",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-frame/0.13.3/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-frame@0.13.3"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "2d967c6fd669c7c01060b5022d8835fa82fd46b06ffc98b549f17600a097c2b3"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-grid-0.6.2",
+   "name": "jxl-grid",
+   "versionInfo": "0.6.2",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-grid/0.6.2/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-grid@0.6.2"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "01671307879a033bfa52e6e8784b941aca770b3f3a7d33830b455b6844f793fb"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-image-0.13.0",
+   "name": "jxl-image",
+   "versionInfo": "0.13.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-image/0.13.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-image@0.13.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "c5f752d62577c702a94dbbce4045caf08cb58639e8a4d56464b40ecf33ffe565"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "name": "jxl-jbr",
+   "versionInfo": "0.2.1",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-jbr/0.2.1/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-jbr@0.2.1"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "e35d032bcec660647828527ff42c6f5776d2fd44b8357f9f6d9ac6dc07218e46"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-modular-0.11.3",
+   "name": "jxl-modular",
+   "versionInfo": "0.11.3",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-modular/0.11.3/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-modular@0.11.3"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "2a2f045b24c738dd91d482be385512b512721ae08a671bd4b27bf1c47f215235"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "name": "jxl-oxide",
+   "versionInfo": "0.12.6",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-oxide/0.12.6/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-oxide@0.12.6"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "d36c662923f47586880211f3bc7c0d83fb3a9b410d278c7bde93450748abeef3"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-oxide-common-1.0.0",
+   "name": "jxl-oxide-common",
+   "versionInfo": "1.0.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-oxide-common/1.0.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-oxide-common@1.0.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "b62394c5021b3a9e7e0dbb2d639d555d019090c9946c39f6d3b09d390db4157b"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-render-0.12.4",
+   "name": "jxl-render",
+   "versionInfo": "0.12.4",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-render/0.12.4/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-render@0.12.4"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "d34386bfdb6a19b5a30cc9beb4d475d537422c31ae8c39bb69640fcce3fcaf19"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-threadpool-1.0.0",
+   "name": "jxl-threadpool",
+   "versionInfo": "1.0.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-threadpool/1.0.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-threadpool@1.0.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "25f15eb830aa77a7f21148d72e153562a26bfe570139bd4922eab1908dd499d3"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "name": "jxl-vardct",
+   "versionInfo": "0.11.1",
+   "downloadLocation": "https://crates.io/api/v1/crates/jxl-vardct/0.11.1/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/jxl-vardct@0.11.1"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "ce72a18c6d3a47172ab6c479be2bdb56f22066b5d7092663f03b4490820b4511"
+    }
+   ]
+  },
+  {
    "SPDXID": "SPDXRef-Package-khronos-api-3.1.0",
    "name": "khronos_api",
    "versionInfo": "3.1.0",
@@ -3411,6 +3825,29 @@
     {
      "algorithm": "SHA256",
      "checksumValue": "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-libsqlite3-sys-0.41.0",
+   "name": "libsqlite3-sys",
+   "versionInfo": "0.41.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/libsqlite3-sys/0.41.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/libsqlite3-sys@0.41.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
     }
    ]
   },
@@ -5508,6 +5945,29 @@
    ]
   },
   {
+   "SPDXID": "SPDXRef-Package-rusqlite-0.44.0",
+   "name": "rusqlite",
+   "versionInfo": "0.44.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/rusqlite/0.44.0/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/rusqlite@0.44.0"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
+    }
+   ]
+  },
+  {
    "SPDXID": "SPDXRef-Package-rustc-hash-1.1.0",
    "name": "rustc-hash",
    "versionInfo": "1.1.0",
@@ -6487,6 +6947,29 @@
     {
      "algorithm": "SHA256",
      "checksumValue": "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+    }
+   ]
+  },
+  {
+   "SPDXID": "SPDXRef-Package-tiff-0.11.3",
+   "name": "tiff",
+   "versionInfo": "0.11.3",
+   "downloadLocation": "https://crates.io/api/v1/crates/tiff/0.11.3/download",
+   "filesAnalyzed": false,
+   "licenseConcluded": "NOASSERTION",
+   "licenseDeclared": "NOASSERTION",
+   "copyrightText": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:cargo/tiff@0.11.3"
+    }
+   ],
+   "checksums": [
+    {
+     "algorithm": "SHA256",
+     "checksumValue": "b63feaf3343d35b6ca4d50483f94843803b0f51634937cc2ec519fc32232bc52"
     }
    ]
   },
@@ -9322,27 +9805,27 @@
    "relatedSpdxElement": "SPDXRef-Package-libc-0.2.191"
   },
   {
-   "spdxElementId": "SPDXRef-Package-chrono-0.4.45",
+   "spdxElementId": "SPDXRef-Package-chrono-0.4.46",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-iana-time-zone-0.1.65"
   },
   {
-   "spdxElementId": "SPDXRef-Package-chrono-0.4.45",
+   "spdxElementId": "SPDXRef-Package-chrono-0.4.46",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-js-sys-0.3.107"
   },
   {
-   "spdxElementId": "SPDXRef-Package-chrono-0.4.45",
+   "spdxElementId": "SPDXRef-Package-chrono-0.4.46",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-num-traits-0.2.19"
   },
   {
-   "spdxElementId": "SPDXRef-Package-chrono-0.4.45",
+   "spdxElementId": "SPDXRef-Package-chrono-0.4.46",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-wasm-bindgen-0.2.130"
   },
   {
-   "spdxElementId": "SPDXRef-Package-chrono-0.4.45",
+   "spdxElementId": "SPDXRef-Package-chrono-0.4.46",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-windows-link-0.2.1"
   },
@@ -9679,7 +10162,7 @@
   {
    "spdxElementId": "SPDXRef-Package-egui-video-0.9.0",
    "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.45"
+   "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.46"
   },
   {
    "spdxElementId": "SPDXRef-Package-egui-video-0.9.0",
@@ -10292,6 +10775,21 @@
    "relatedSpdxElement": "SPDXRef-Package-euclid-0.22.14"
   },
   {
+   "spdxElementId": "SPDXRef-Package-half-2.7.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-cfg-if-1.0.5"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-half-2.7.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-crunchy-0.2.4"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-half-2.7.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-zerocopy-0.8.66"
+  },
+  {
    "spdxElementId": "SPDXRef-Package-hashbrown-0.17.2",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-foldhash-0.2.0"
@@ -10754,6 +11252,11 @@
   {
    "spdxElementId": "SPDXRef-Package-image-0.25.10",
    "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tiff-0.11.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-image-0.25.10",
+   "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-zune-core-0.5.4"
   },
   {
@@ -10902,6 +11405,366 @@
    "relatedSpdxElement": "SPDXRef-Package-wasm-bindgen-0.2.130"
   },
   {
+   "spdxElementId": "SPDXRef-Package-jxl-bitstream-1.1.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-coding-1.0.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-coding-1.0.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-coding-1.0.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-image-0.13.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-color-0.11.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-coding-1.0.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-image-0.13.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-modular-0.11.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-vardct-0.11.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-frame-0.13.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-grid-0.6.2",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-image-0.13.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-image-0.13.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-image-0.13.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-image-0.13.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-brotli-decompressor-5.0.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-frame-0.13.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-image-0.13.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-modular-0.11.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-vardct-0.11.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-jbr-0.2.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-modular-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-modular-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-coding-1.0.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-modular-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-modular-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-modular-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-modular-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-brotli-decompressor-5.0.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-color-0.11.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-frame-0.13.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-image-0.13.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-jbr-0.2.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-render-0.12.4"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-0.12.6",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-oxide-common-1.0.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-bytemuck-1.25.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-coding-1.0.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-color-0.11.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-frame-0.13.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-image-0.13.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-modular-0.11.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-vardct-0.11.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-render-0.12.4",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-threadpool-1.0.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-bitstream-1.1.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-coding-1.0.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-grid-0.6.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-modular-0.11.3"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-common-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-threadpool-1.0.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-jxl-vardct-0.11.1",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44"
+  },
+  {
    "spdxElementId": "SPDXRef-Package-kurbo-0.13.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-arrayvec-0.7.9"
@@ -10950,6 +11813,21 @@
    "spdxElementId": "SPDXRef-Package-libredox-0.1.25",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-redox-syscall-0.9.5"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-libsqlite3-sys-0.41.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-cc-1.13.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-libsqlite3-sys-0.41.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-pkg-config-0.3.34"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-libsqlite3-sys-0.41.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-vcpkg-0.2.15"
   },
   {
    "spdxElementId": "SPDXRef-Package-lock-api-0.4.14",
@@ -12032,6 +12910,31 @@
    "relatedSpdxElement": "SPDXRef-Package-portable-atomic-util-0.2.8"
   },
   {
+   "spdxElementId": "SPDXRef-Package-rusqlite-0.44.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-bitflags-2.13.2"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-rusqlite-0.44.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-fallible-iterator-0.3.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-rusqlite-0.44.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-fallible-streaming-iterator-0.1.9"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-rusqlite-0.44.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-libsqlite3-sys-0.41.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-rusqlite-0.44.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-smallvec-1.16.6"
+  },
+  {
    "spdxElementId": "SPDXRef-Package-rustc-version-0.4.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-semver-1.0.28"
@@ -12089,7 +12992,7 @@
   {
    "spdxElementId": "SPDXRef-Package-ry-mangareader-2.2.0",
    "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.45"
+   "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.46"
   },
   {
    "spdxElementId": "SPDXRef-Package-ry-mangareader-2.2.0",
@@ -12129,7 +13032,17 @@
   {
    "spdxElementId": "SPDXRef-Package-ry-mangareader-2.2.0",
    "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-0.12.6"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.2.0",
+   "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-rfd-0.18.0"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.2.0",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-rusqlite-0.44.0"
   },
   {
    "spdxElementId": "SPDXRef-Package-ry-mangareader-2.2.0",
@@ -12622,9 +13535,39 @@
    "relatedSpdxElement": "SPDXRef-Package-syn-3.0.10"
   },
   {
+   "spdxElementId": "SPDXRef-Package-tiff-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-fax-0.2.7"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-tiff-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-flate2-1.1.11"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-tiff-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-half-2.7.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-tiff-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-quick-error-2.0.1"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-tiff-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-weezl-0.1.12"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-tiff-0.11.3",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-zune-jpeg-0.5.15"
+  },
+  {
    "spdxElementId": "SPDXRef-Package-timer-0.2.0",
    "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.45"
+   "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.46"
   },
   {
    "spdxElementId": "SPDXRef-Package-tinystr-0.8.5",
@@ -12720,6 +13663,11 @@
    "spdxElementId": "SPDXRef-Package-tracing-0.1.44",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-tracing-core-0.1.36"
+  },
+  {
+   "spdxElementId": "SPDXRef-Package-tracing-core-0.1.36",
+   "relationshipType": "DEPENDS_ON",
+   "relatedSpdxElement": "SPDXRef-Package-once-cell-1.21.4"
   },
   {
    "spdxElementId": "SPDXRef-Package-trash-5.4.0",

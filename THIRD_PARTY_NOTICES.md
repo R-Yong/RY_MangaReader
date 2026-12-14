@@ -136,7 +136,10 @@ as declared by their package manifests.
 
 - cfg_aliases 0.2.2
 - color_quant 1.1.0
+- crunchy 0.2.4
+- fax 0.2.7
 - glutin-winit 0.5.0
+- libsqlite3-sys 0.41.0
 - memoffset 0.9.1
 - nom 7.1.3
 - phf 0.13.1
@@ -144,9 +147,11 @@ as declared by their package manifests.
 - phf_macros 0.13.1
 - phf_shared 0.13.1
 - rfd 0.18.0
+- rusqlite 0.44.0
 - sdl2 0.39.0
 - simd-adler32 0.3.10
 - synstructure 0.14.0
+- tiff 0.11.3
 - tracing 0.1.44
 - tracing-core 0.1.36
 - version-compare 0.1.1
@@ -169,7 +174,7 @@ as declared by their package manifests.
 - bumpalo 3.20.4
 - cc 1.13.0
 - cfg-if 1.0.5
-- chrono 0.4.45
+- chrono 0.4.46
 - cmake 0.1.58
 - crc32fast 1.5.6
 - crossbeam-utils 0.8.23
@@ -193,12 +198,26 @@ as declared by their package manifests.
 - getrandom 0.4.4
 - gif 0.14.2
 - glob 0.3.4
+- half 2.7.1
 - hashbrown 0.17.2
 - idna 1.1.0
 - image 0.25.10
 - image-webp 0.2.5
 - itertools 0.12.1
 - jobserver 0.1.35
+- jxl-bitstream 1.1.0
+- jxl-coding 1.0.1
+- jxl-color 0.11.0
+- jxl-frame 0.13.3
+- jxl-grid 0.6.2
+- jxl-image 0.13.0
+- jxl-jbr 0.2.1
+- jxl-modular 0.11.3
+- jxl-oxide 0.12.6
+- jxl-oxide-common 1.0.0
+- jxl-render 0.12.4
+- jxl-threadpool 1.0.0
+- jxl-vardct 0.11.1
 - lazy_static 1.5.1
 - libc 0.2.191
 - litrs 1.1.0
@@ -276,6 +295,8 @@ as declared by their package manifests.
 ### MIT/Apache-2.0
 
 - core_detect 1.0.0
+- fallible-iterator 0.3.0
+- fallible-streaming-iterator 0.1.9
 - guillotiere 0.7.0
 - lazycell 1.3.0
 - minimal-lexical 0.2.1
@@ -432,11 +453,22 @@ Local preparation source: `release/license-staging/licenses/native/UnRAR-0.5.8/`
 The Rust wrapper packages `unrar` and `unrar_sys` have their own
 license declarations listed above.
 
-## 9. License Text Archive
+## 9. SQLite 3.55.0
+
+SQLite 3.55.0 is the amalgamation source bundled by `libsqlite3-sys` 0.41.0
+(`bundled` feature) and is compiled and statically linked into the executable.
+It is used only to read the canvas preview image stored inside CLIP STUDIO PAINT
+`.clip` files, opened read-only.
+
+SQLite is in the public domain (https://sqlite.org/copyright.html); no license
+text is required. The Rust packages `rusqlite` and `libsqlite3-sys` have their own
+license declarations listed above.
+
+## 10. License Text Archive
 
 Collected license texts currently reside in the maintainer's local preparation tree at `release/license-staging/licenses/`, including native, font, and Rust-crate materials. The directory is ignored by `.gitignore` and is not itself part of the public source repository or Windows ZIP. The Windows release script copies these materials only after the release license review is explicitly approved. The local inventory reports packages without recognized original license files; applicability and any shared-license coverage still require review. Do not interpret this inventory or the copied directory alone as a complete compliance determination.
 
-## 10. Scope
+## 11. Scope
 
 This document records declared package licenses and candidate materials
 identified during Windows x64 release preparation. It does not assert that

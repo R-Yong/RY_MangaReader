@@ -7,7 +7,7 @@ RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (
 
 ## Features
 
-- Supports JPG, PNG, GIF, BMP, and WebP images.
+- Supports JPG, PNG, GIF, BMP, WebP, TIFF, PSD / PSB, AVIF, and JPEG XL images, plus CLIP STUDIO PAINT .clip files (shown through their canvas preview).
 - Supports PDF reading with page-by-page rendering and thumbnail previews.
 - Supports video formats including WebM, FLV, MPG/MPEG, MKV, AVI, WMV, RMVB, MP4, and MOV, using FFmpeg for decoding.
 - Supports folders and ZIP / CBZ, RAR / CBR, and 7z / CB7 archives.
@@ -17,11 +17,14 @@ RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (
 - Automatically saves settings and reading progress.
 - Supports single-page and double-page viewing, separate cover display, and left-to-right / right-to-left page arrangement.
 - Supports image viewing and animated GIF / animated WebP playback.
-- A magnifier can be toggled while reading (middle mouse button or the 🔍 toolbar button).
+- A magnifier can be toggled while reading (middle mouse button or the 🔍 toolbar button); its zoom and size are set in **View → Magnifier Settings…**.
+- Favorites: right-click a folder, image, archive, video, or PDF to add it, then open it with one click from the **Favorites** panel in the sidebar.
+- Image Info window: shows the format, original size, displayed size, and file size of the current image.
+- The folder tree expands and scrolls to the folder you are reading or browsing.
 - Supports video playback, volume control, seeking, and fast forward / rewind, including AV1 video.
 - File management: while browsing thumbnails, delete, cut, copy, and paste files from the right-click menu or with keyboard shortcuts. Deleted items always go to the Recycle Bin, after a confirmation prompt.
 - Multi-select thumbnails with `Ctrl + click`, `Shift + click`, or by dragging a selection box from empty space; cut, copy, or delete many items at once.
-- Image resize filter: 8 resampling algorithms (including Lanczos3 and HALFTONE), scaling by percentage or to a target width and height.
+- Image resize filter: 8 resampling algorithms (including Lanczos3 and HALFTONE), scaling by percentage or to a target width and height. Brightness, contrast, gamma, and auto levels (useful for washed-out scans) can also be adjusted.
 - `Ctrl + mouse wheel` zoom: zoom images while reading, or resize thumbnails while browsing; the status bar shows the percentage.
 - Themes: Light, Dark, or System, selectable from the **Theme** menu. The same menu adjusts the size of the whole interface.
 - The interface is available in Traditional Chinese, Simplified Chinese, English, and Japanese.
@@ -60,6 +63,17 @@ SHA-256: 580a62658e43f54e70dfeac924fa84202512a2437a2d54e670b64501ee3530e1
 
 - Displays the folder hierarchy.
 - Select a folder to switch to it and show its thumbnails on the right.
+- When you open a file or change folders, the tree expands to the current location and scrolls to it (it never collapses folders on its own). Turn this off with **View → Folder Tree Follows Location**.
+- Right-click a folder for **Add to Favorites** / **Remove from Favorites** or **Collapse All**.
+
+### Middle Left: Favorites
+
+Check **View → Favorites** to show the Favorites panel between the folder tree and the file list. Drag the divider below it to change its height.
+
+- Right-click an item in the thumbnails, the file list, or the folder tree and choose **Add to Favorites** or **Remove from Favorites**. With several items selected, all of them are added or removed at once.
+- Click an item in the panel to open it: folders are browsed, archives and PDFs resume from the saved page, images open their folder at that image, and videos start playing.
+- Right-click an item in the panel for **Open**, **Open Containing Folder**, or **Remove from Favorites**.
+- Items that cannot be found (for example, on a disconnected external drive) are shown struck through in gray; they are never removed automatically.
 
 ### Lower Left: Current Folder Contents
 
@@ -103,6 +117,12 @@ Check **View → Filter** to show the filter panel in the sidebar below the file
 - Resize filter: Nearest neighbor, HALFTONE, Box average, Lanczos3, Bicubic, Bilinear, Box average + light sharpen, Box average + strong sharpen.
 - GIF and animated WebP animations, videos, and PDFs are never filtered; the panel is locked while one of them is open.
 - The filter sets the pixel size of the decoded image. The display is still scaled afterwards by Fit to window / Fit width / Original size.
+- The **Tone** section in the lower part of the panel adjusts brightness and contrast (-100 to 100) and gamma (0.20 to 5.00). **Auto Levels** stretches washed-out or dark scans to the full black-to-white range. Tone adjustment and resizing can be enabled separately.
+
+### Magnifier Settings and Image Info
+
+- **View → Magnifier Settings…** has two sliders for the zoom (1.5× to 8×) and the size of the square magnifier (100 to 600 px). The settings are saved.
+- **View → Image Info** opens a small window. While reading, it shows the current page's name, location, page number, format (detected from the file header), original size, file size, and displayed size (after the filter). While playing a video, it shows the duration; while browsing, it shows the selected item's size and modification date.
 
 ### Interface Size
 
@@ -205,6 +225,9 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - Animated GIF and animated WebP playback are supported.
 - Slideshow playback waits for the current page's animation to finish before moving to the next page.
 - Animated thumbnails display only the first frame.
+- For PSD / PSB, only the merged image Photoshop stores when saving is shown; layers are not processed. Files saved with "Maximize Compatibility" turned off may have no merged image. RGB, Grayscale, CMYK, Indexed, and Bitmap modes are supported; Lab and Multichannel are not.
+- CLIP STUDIO PAINT .clip files show only the canvas preview stored in the file, which may have a lower resolution than the canvas.
+- AVIF and JPEG XL show only the first frame and do not animate; AVIF transparency is not kept. HEIC is not supported.
 - GIF and animated WebP animations are not filtered.
 
 ### PDF
