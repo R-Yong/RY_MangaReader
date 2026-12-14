@@ -73,6 +73,7 @@ Check **View → Favorites** to show the Favorites panel between the folder tree
 - Right-click an item in the thumbnails, the file list, or the folder tree and choose **Add to Favorites** or **Remove from Favorites**. With several items selected, all of them are added or removed at once.
 - Click an item in the panel to open it: folders are browsed, archives and PDFs resume from the saved page, images open their folder at that image, and videos start playing.
 - Right-click an item in the panel for **Open**, **Open Containing Folder**, or **Remove from Favorites**.
+- After clicking an item in the panel, `Delete` only removes it from the Favorites list and never deletes the file. Once you click outside the panel, `Delete` deletes files as usual.
 - Items that cannot be found (for example, on a disconnected external drive) are shown struck through in gray; they are never removed automatically.
 
 ### Lower Left: Current Folder Contents
@@ -226,7 +227,7 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - Slideshow playback waits for the current page's animation to finish before moving to the next page.
 - Animated thumbnails display only the first frame.
 - For PSD / PSB, only the merged image Photoshop stores when saving is shown; layers are not processed. Files saved with "Maximize Compatibility" turned off may have no merged image. RGB, Grayscale, CMYK, Indexed, and Bitmap modes are supported; Lab and Multichannel are not.
-- CLIP STUDIO PAINT .clip files show only the canvas preview stored in the file, which may have a lower resolution than the canvas.
+- CLIP STUDIO PAINT .clip files show only the canvas preview stored in the file; for large canvases the preview is scaled down (a 6031×6853 canvas has a preview of about a quarter of that size).
 - AVIF and JPEG XL show only the first frame and do not animate; AVIF transparency is not kept. HEIC is not supported.
 - GIF and animated WebP animations are not filtered.
 

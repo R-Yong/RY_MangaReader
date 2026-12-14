@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [Unreleased]
+## [2.3.0] - release date to be set
 
 ### New Features
 - **More image formats**: TIFF (including the CCITT G4 compression common in black-and-white scans), PSD / PSB (merged image), AVIF, JPEG XL, and CLIP STUDIO PAINT .clip files (canvas preview). Formats are detected from the file header, so files with the wrong extension still open.
@@ -10,6 +10,7 @@
   - Right-click a folder, image, archive, video, or PDF in the thumbnails, the file list, or the folder tree and choose **Add to Favorites** / **Remove from Favorites**. Works with multiple selection.
   - **View → Favorites** shows the Favorites panel in the sidebar between the folder tree and the file list; its height can be dragged. Click an item to open it; right-click to open its folder or remove it.
   - Items that cannot be found are shown struck through in gray and are never removed automatically.
+  - After clicking an item in the panel, `Delete` removes it from Favorites only; the file is never deleted.
 - **Tone adjustment**: the filter panel adds brightness, contrast, gamma, and auto levels, which can be enabled separately from resizing.
 - **Magnifier settings**: **View → Magnifier Settings…** sets the zoom (1.5× to 8×) and size (100 to 600 px).
 - **Image Info**: **View → Image Info** shows the current image's format, original size, displayed size, file size, and more.

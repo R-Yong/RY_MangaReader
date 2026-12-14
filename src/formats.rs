@@ -155,8 +155,13 @@ const PSD_UNSUPPORTED: &str = "不支援的 PSD 色彩模式";
 ///
 /// 支援 8／16 位元的 RGB、灰階、CMYK、索引色、雙色調，以及 1 位元的點陣圖模式；
 /// 未壓縮與 RLE 兩種壓縮。額外的色版（Alpha 色版、選取範圍）一律忽略，結果是不透明的圖。
-/// 先讀檔頭檢查尺寸上限，通過才配置記憶體。
-pub fn decode_psd(data: &[u8], max_side: u32, max_pixels: u64) -> Result<image::RgbaImage, String> {
+/// 先讀檔頭檢查尺寸與記憶體上限，通過才配置記憶體。
+pub fn decode_psd(
+    data: &[u8],
+    max_side: u32,
+    max_pixels: u64,
+    max_alloc: u64,
+) -> Result<image::RgbaImage, String> {
     let mut c = Cursor { data, pos: 0 };
     if c.take(4)? != b"8BPS" {
         return Err(PSD_DAMAGED.to_string());
@@ -206,77 +211,146 @@ pub fn decode_psd(data: &[u8], max_side: u32, max_pixels: u64) -> Result<image::
         8 => w,
         _ => w * 2,
     };
-    let plane = row_bytes * h;
+    // 輸出是唯一的大塊記憶體：各色版逐列解開後直接寫進輸出，不另外暫存整個色版
+    let out_len = w * h * 4;
+    if out_len as u64 > max_alloc {
+        return Err(format!("圖片尺寸過大（{width}×{height}），已略過"));
+    }
     let compression = c.u16()?;
-    // 只解前 `needed` 個色版，額外的色版不必讀
-    let mut planes = vec![0u8; plane * needed];
-    match compression {
-        0 => {
-            let raw = c.take(plane * needed)?;
-            planes.copy_from_slice(raw);
-        }
+    let counts = match compression {
+        0 => None,
         1 => {
-            // 每一列壓縮後的長度表（所有色版的每一列），PSB 是 4 位元組
-            let rows_total = h * channels;
-            let mut counts = Vec::with_capacity(rows_total.min(1 << 20));
-            for _ in 0..rows_total {
-                counts.push(if psb {
+            // 每一列壓縮後的長度表（所有色版的每一列），PSB 是 4 位元組；只需要前 `needed` 個色版的部分
+            let mut counts = Vec::with_capacity(h * needed);
+            for i in 0..h * channels {
+                let n = if psb {
                     c.u32()? as usize
                 } else {
                     c.u16()? as usize
-                });
+                };
+                if i < h * needed {
+                    counts.push(n);
+                }
             }
-            for (row, out) in planes.chunks_exact_mut(row_bytes).enumerate() {
-                let packed = c.take(counts[row])?;
-                unpack_bits(packed, out)?;
-            }
+            Some(counts)
         }
         _ => return Err(PSD_UNSUPPORTED.to_string()),
-    }
-
-    // 每個色版取 8 位元的值（16 位元取高位元組）
-    let sample = |ch: usize, x: usize, y: usize| -> u8 {
-        let base = ch * plane + y * row_bytes;
-        match depth {
-            1 => {
-                // 點陣圖模式：1 是黑
-                let bit = planes[base + x / 8] >> (7 - (x % 8)) & 1;
-                if bit == 1 {
-                    0
-                } else {
-                    255
-                }
-            }
-            8 => planes[base + x],
-            _ => planes[base + x * 2],
-        }
     };
-    let mut out = image::RgbaImage::new(width, height);
-    for y in 0..h {
-        for x in 0..w {
-            let px = match mode {
-                3 => [sample(0, x, y), sample(1, x, y), sample(2, x, y)],
-                4 => {
-                    // PSD 的 CMYK 以反相存放（255 = 沒有墨水），不做色彩管理，用簡單公式換成 RGB
-                    let k = sample(3, x, y) as u32;
-                    let conv = |v: u8| ((v as u32 * k + 127) / 255) as u8;
-                    [
-                        conv(sample(0, x, y)),
-                        conv(sample(1, x, y)),
-                        conv(sample(2, x, y)),
-                    ]
-                }
-                2 => {
-                    let i = sample(0, x, y) as usize;
-                    [color_data[i], color_data[256 + i], color_data[512 + i]]
-                }
-                _ => {
-                    let v = sample(0, x, y);
-                    [v, v, v]
+    let mut out = vec![0u8; out_len];
+    let mut row_buf = vec![0u8; row_bytes];
+    // 色版資料依「色版 0 的每一列、色版 1 的每一列…」排列，額外的色版排在最後，不必讀
+    for ch in 0..needed {
+        for y in 0..h {
+            let row: &[u8] = match &counts {
+                None => c.take(row_bytes)?,
+                Some(counts) => {
+                    unpack_bits(c.take(counts[ch * h + y])?, &mut row_buf)?;
+                    &row_buf
                 }
             };
-            out.put_pixel(x as u32, y as u32, image::Rgba([px[0], px[1], px[2], 255]));
+            let dst = &mut out[y * w * 4..(y + 1) * w * 4];
+            for x in 0..w {
+                // 每個色版取 8 位元的值（16 位元取高位元組）
+                let v = match depth {
+                    // 點陣圖模式：1 是黑
+                    1 => {
+                        if row[x / 8] >> (7 - (x % 8)) & 1 == 1 {
+                            0
+                        } else {
+                            255
+                        }
+                    }
+                    8 => row[x],
+                    _ => row[x * 2],
+                };
+                // CMYK 的 K 暫放在 Alpha 的位置，下面再換算
+                dst[x * 4 + ch] = v;
+            }
         }
+    }
+    for px in out.as_chunks_mut::<4>().0 {
+        match mode {
+            3 => {}
+            4 => {
+                // PSD 的 CMYK 以反相存放（255 = 沒有墨水），不做色彩管理，用簡單公式換成 RGB
+                let k = px[3] as u32;
+                for v in &mut px[..3] {
+                    *v = ((*v as u32 * k + 127) / 255) as u8;
+                }
+            }
+            2 => {
+                let i = px[0] as usize;
+                px[..3].copy_from_slice(&[color_data[i], color_data[256 + i], color_data[512 + i]]);
+            }
+            _ => {
+                px[1] = px[0];
+                px[2] = px[0];
+            }
+        }
+        px[3] = 255;
+    }
+    image::RgbaImage::from_raw(width, height, out).ok_or_else(|| PSD_DAMAGED.to_string())
+}
+
+/// 從磁碟上的 PSD / PSB 只讀出解合成圖需要的部分，組成一份精簡但格式正確的 PSD
+/// （影像資源與圖層區的長度改為 0），交給 [`decode_psd`] 解碼。
+///
+/// PSD 原始檔大部分是圖層資料（數百 MB 很常見），閱讀器只用最後面的合成圖。
+/// 直接跳過圖層區，讀檔量與記憶體只跟合成圖有關；`max_bytes` 限制的是實際讀進來的量。
+pub fn read_psd_compact<R: std::io::Read + std::io::Seek>(
+    r: &mut R,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    use std::io::{Read, SeekFrom};
+    let io = |_| PSD_DAMAGED.to_string();
+    let mut header = [0u8; 26];
+    r.read_exact(&mut header).map_err(io)?;
+    if &header[0..4] != b"8BPS" {
+        return Err(PSD_DAMAGED.to_string());
+    }
+    let psb = match u16::from_be_bytes([header[4], header[5]]) {
+        1 => false,
+        2 => true,
+        _ => return Err(PSD_DAMAGED.to_string()),
+    };
+    let read_u32 = |r: &mut R| -> Result<u32, String> {
+        let mut b = [0u8; 4];
+        r.read_exact(&mut b).map_err(io)?;
+        Ok(u32::from_be_bytes(b))
+    };
+    // 色彩表只有索引色（768 位元組）與雙色調會用到，正常不會很大
+    let color_len = read_u32(r)?;
+    if color_len > 1 << 20 {
+        return Err(PSD_DAMAGED.to_string());
+    }
+    let mut out = Vec::with_capacity(26 + 4 + color_len as usize + 12);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&color_len.to_be_bytes());
+    let mut color = vec![0u8; color_len as usize];
+    r.read_exact(&mut color).map_err(io)?;
+    out.extend_from_slice(&color);
+    let resources_len = read_u32(r)?;
+    r.seek(SeekFrom::Current(resources_len as i64))
+        .map_err(io)?;
+    let layers_len = if psb {
+        let mut b = [0u8; 8];
+        r.read_exact(&mut b).map_err(io)?;
+        u64::from_be_bytes(b)
+    } else {
+        read_u32(r)? as u64
+    };
+    let layers_len = i64::try_from(layers_len).map_err(|_| PSD_DAMAGED.to_string())?;
+    r.seek(SeekFrom::Current(layers_len)).map_err(io)?;
+    out.extend_from_slice(&0u32.to_be_bytes()); // 影像資源：空
+    if psb {
+        out.extend_from_slice(&0u64.to_be_bytes()); // 圖層區：空
+    } else {
+        out.extend_from_slice(&0u32.to_be_bytes());
+    }
+    let start = out.len();
+    r.take(max_bytes + 1).read_to_end(&mut out).map_err(io)?;
+    if (out.len() - start) as u64 > max_bytes {
+        return Err("檔案太大，已略過".to_string());
     }
     Ok(out)
 }
@@ -415,6 +489,48 @@ pub fn clip_preview(data: &[u8], max_bytes: u64) -> Result<Vec<u8>, String> {
     .map_err(|_| CLIP_NO_PREVIEW.to_string())
 }
 
+/// 從磁碟上的 .clip 只讀出 SQLite 區塊，組成一份只有這個區塊的精簡 .clip，交給 [`clip_preview`]。
+///
+/// .clip 大部分是圖層資料（Exta 區塊，常有數十到數百 MB），預覽圖只在 SQLite 區塊裡；
+/// 逐一讀區塊標頭並跳過其他區塊，`max_bytes` 限制的是 SQLite 區塊的大小。
+pub fn read_clip_compact<R: std::io::Read + std::io::Seek>(
+    r: &mut R,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    use std::io::{Read, SeekFrom};
+    let missing = |_| CLIP_NO_PREVIEW.to_string();
+    let mut header = [0u8; 24];
+    r.read_exact(&mut header).map_err(missing)?;
+    if !header.starts_with(b"CSFCHUNK") {
+        return Err(CLIP_NO_PREVIEW.to_string());
+    }
+    let mut chunk = [0u8; 16];
+    loop {
+        r.read_exact(&mut chunk).map_err(missing)?;
+        if &chunk[0..4] != b"CHNK" {
+            return Err(CLIP_NO_PREVIEW.to_string());
+        }
+        let size = u64::from_be_bytes(chunk[8..16].try_into().expect("8 位元組"));
+        if &chunk[4..8] == b"SQLi" {
+            if size > max_bytes {
+                return Err("檔案太大，已略過".to_string());
+            }
+            let mut out = Vec::with_capacity(40 + size as usize);
+            out.extend_from_slice(b"CSFCHUNK");
+            out.extend_from_slice(&[0; 16]);
+            out.extend_from_slice(&chunk);
+            let start = out.len();
+            r.take(size).read_to_end(&mut out).map_err(missing)?;
+            if (out.len() - start) as u64 != size {
+                return Err(CLIP_NO_PREVIEW.to_string());
+            }
+            return Ok(out);
+        }
+        let skip = i64::try_from(size).map_err(|_| CLIP_NO_PREVIEW.to_string())?;
+        r.seek(SeekFrom::Current(skip)).map_err(missing)?;
+    }
+}
+
 /// 找出 .clip 裡 SQLite 資料庫那一段（CHNKSQLi 區塊的內容）
 fn clip_sqlite_chunk(data: &[u8]) -> Option<&[u8]> {
     // 檔頭：CSFCHUNK + 檔案長度 (u64) + 第一個區塊的位置 (u64)
@@ -484,7 +600,7 @@ mod tests {
         // 2×1 RGB，未壓縮：R 平面、G 平面、B 平面
         let mut body = vec![0, 0];
         body.extend_from_slice(&[255, 0, 0, 255, 0, 0]);
-        let img = decode_psd(&psd(3, 2, 1, 8, 3, &body), 100, 10_000).unwrap();
+        let img = decode_psd(&psd(3, 2, 1, 8, 3, &body), 100, 10_000, 1 << 30).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
         // 同一張圖用 RLE：每個色版一列，長度表 3 個 u16
@@ -493,22 +609,34 @@ mod tests {
         body.extend_from_slice(&[1, 0, 255]);
         body.extend_from_slice(&[0xFF, 0]); // 重複 2 次的 0
         body.push(0x80); // -128 是「不做事」，補成 3 位元組的長度
-        let img = decode_psd(&psd(3, 2, 1, 8, 3, &body), 100, 10_000).unwrap();
+        let img = decode_psd(&psd(3, 2, 1, 8, 3, &body), 100, 10_000, 1 << 30).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
     }
 
     #[test]
     fn decodes_gray_16bit_cmyk_and_bitmap() {
-        let img = decode_psd(&psd(1, 1, 1, 16, 1, &[0, 0, 0x80, 0x12]), 10, 100).unwrap();
+        let img = decode_psd(&psd(1, 1, 1, 16, 1, &[0, 0, 0x80, 0x12]), 10, 100, 1 << 30).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [0x80, 0x80, 0x80, 255]);
         // CMYK 反相存放：全 255 是白，K=0 是黑
-        let img = decode_psd(&psd(4, 1, 1, 8, 4, &[0, 0, 255, 255, 255, 255]), 10, 100).unwrap();
+        let img = decode_psd(
+            &psd(4, 1, 1, 8, 4, &[0, 0, 255, 255, 255, 255]),
+            10,
+            100,
+            1 << 30,
+        )
+        .unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 255]);
-        let img = decode_psd(&psd(4, 1, 1, 8, 4, &[0, 0, 255, 255, 255, 0]), 10, 100).unwrap();
+        let img = decode_psd(
+            &psd(4, 1, 1, 8, 4, &[0, 0, 255, 255, 255, 0]),
+            10,
+            100,
+            1 << 30,
+        )
+        .unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 255]);
         // 點陣圖：1 是黑；第 2 個像素是 0（白）
-        let img = decode_psd(&psd(1, 2, 1, 1, 0, &[0, 0, 0b1000_0000]), 10, 100).unwrap();
+        let img = decode_psd(&psd(1, 2, 1, 1, 0, &[0, 0, 0b1000_0000]), 10, 100, 1 << 30).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 255]);
         assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 255]);
     }
@@ -516,22 +644,26 @@ mod tests {
     #[test]
     fn rejects_damaged_oversized_and_unsupported_psd() {
         // 資料不足
-        assert!(decode_psd(&psd(3, 2, 2, 8, 3, &[0, 0, 1, 2]), 100, 10_000).is_err());
+        assert!(decode_psd(&psd(3, 2, 2, 8, 3, &[0, 0, 1, 2]), 100, 10_000, 1 << 30).is_err());
         // 尺寸超過上限：在配置記憶體之前就拒絕
         let huge = psd(3, 60_000, 60_000, 8, 3, &[0, 0]);
-        let err = decode_psd(&huge, 20_000, 80_000_000).unwrap_err();
+        let err = decode_psd(&huge, 20_000, 80_000_000, 1 << 30).unwrap_err();
+        assert!(err.contains("圖片尺寸過大"));
+        // 尺寸在單邊與總像素上限內，但輸出超過記憶體上限
+        let wide = psd(3, 100, 100, 8, 3, &[0, 0]);
+        let err = decode_psd(&wide, 1000, 1_000_000, 100 * 100 * 4 - 1).unwrap_err();
         assert!(err.contains("圖片尺寸過大"));
         // Lab 模式不支援
         assert_eq!(
-            decode_psd(&psd(3, 1, 1, 8, 9, &[0, 0, 1, 2, 3]), 10, 100).unwrap_err(),
+            decode_psd(&psd(3, 1, 1, 8, 9, &[0, 0, 1, 2, 3]), 10, 100, 1 << 30).unwrap_err(),
             PSD_UNSUPPORTED
         );
         // RLE 長度表指到檔案外
         let body = [0, 1, 0xFF, 0xFF];
-        assert!(decode_psd(&psd(1, 1, 1, 8, 1, &body), 10, 100).is_err());
+        assert!(decode_psd(&psd(1, 1, 1, 8, 1, &body), 10, 100, 1 << 30).is_err());
         // RLE 解出的長度和一列不符
         let body = [0, 1, 0, 2, 0xFE, 7];
-        assert!(decode_psd(&psd(1, 1, 1, 8, 1, &body), 10, 100).is_err());
+        assert!(decode_psd(&psd(1, 1, 1, 8, 1, &body), 10, 100, 1 << 30).is_err());
     }
 
     #[test]
@@ -585,5 +717,55 @@ mod tests {
     #[test]
     fn rejects_garbage_jxl() {
         assert!(decode_jxl(&[0xFF, 0x0A, 1, 2, 3], 100, 10_000, 1 << 20).is_err());
+    }
+
+    #[test]
+    fn compact_psd_skips_resources_and_layers() {
+        // 2×1 RGB，帶有影像資源與圖層區，精簡後要能解出同一張圖
+        let mut v = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+        v.extend_from_slice(&1u32.to_be_bytes());
+        v.extend_from_slice(&2u32.to_be_bytes());
+        v.extend_from_slice(&8u16.to_be_bytes());
+        v.extend_from_slice(&3u16.to_be_bytes());
+        v.extend_from_slice(&0u32.to_be_bytes()); // 色彩表
+        v.extend_from_slice(&5u32.to_be_bytes()); // 影像資源 5 位元組
+        v.extend_from_slice(&[9; 5]);
+        v.extend_from_slice(&7u32.to_be_bytes()); // 圖層區 7 位元組
+        v.extend_from_slice(&[8; 7]);
+        v.extend_from_slice(&[0, 0, 255, 0, 0, 255, 0, 0]);
+        let compact = read_psd_compact(&mut std::io::Cursor::new(&v), 1 << 20).unwrap();
+        assert_eq!(compact.len(), v.len() - 12);
+        let img = decode_psd(&compact, 100, 10_000, 1 << 30).unwrap();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
+        // 合成圖超過讀取上限
+        assert!(read_psd_compact(&mut std::io::Cursor::new(&v), 4).is_err());
+        // 圖層區長度指到檔案外：之後讀不到任何合成圖資料，解碼時當成損毀
+        let mut bad = v.clone();
+        bad[39..43].copy_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
+        let compact = read_psd_compact(&mut std::io::Cursor::new(&bad), 1 << 20).unwrap();
+        assert!(decode_psd(&compact, 100, 10_000, 1 << 30).is_err());
+    }
+
+    #[test]
+    fn compact_clip_keeps_only_sqlite_chunk() {
+        let mut clip = b"CSFCHUNK".to_vec();
+        clip.extend_from_slice(&[0; 16]);
+        clip.extend_from_slice(b"CHNKExta");
+        clip.extend_from_slice(&6u64.to_be_bytes());
+        clip.extend_from_slice(&[7; 6]);
+        clip.extend_from_slice(b"CHNKSQLi");
+        let db = b"SQLite format 3\0rest";
+        clip.extend_from_slice(&(db.len() as u64).to_be_bytes());
+        clip.extend_from_slice(db);
+        clip.extend_from_slice(b"CHNKFoot\0\0\0\0\0\0\0\0");
+        let compact = read_clip_compact(&mut std::io::Cursor::new(&clip), 1 << 20).unwrap();
+        assert_eq!(compact.len(), 24 + 16 + db.len());
+        assert_eq!(clip_sqlite_chunk(&compact), Some(&db[..]));
+        // SQLite 區塊超過上限
+        assert!(read_clip_compact(&mut std::io::Cursor::new(&clip), 4).is_err());
+        // 區塊被截斷
+        let cut = &clip[..clip.len() - 20];
+        assert!(read_clip_compact(&mut std::io::Cursor::new(cut), 1 << 20).is_err());
     }
 }

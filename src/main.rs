@@ -350,7 +350,22 @@ fn read_file_limited_to(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> 
 }
 
 /// 圖片及一般項目的讀取上限。
+/// PSD / PSB 只讀合成圖、.clip 只讀 SQLite 區塊：這兩種原始檔常有數百 MB 的圖層資料，
+/// 整個讀進來既慢又會超過上限。上限仍然套用在實際讀進來的那一段。
 fn read_file_limited(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Seek;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut magic = [0u8; 8];
+    let got = f.read_exact(&mut magic).is_ok();
+    if got && magic.starts_with(b"8BPS") {
+        f.rewind().map_err(|e| e.to_string())?;
+        return formats::read_psd_compact(&mut std::io::BufReader::new(f), MAX_ENTRY_BYTES);
+    }
+    if got && &magic == b"CSFCHUNK" {
+        f.rewind().map_err(|e| e.to_string())?;
+        return formats::read_clip_compact(&mut std::io::BufReader::new(f), MAX_ENTRY_BYTES);
+    }
+    drop(f);
     read_file_limited_to(path, MAX_ENTRY_BYTES)
 }
 
@@ -362,8 +377,13 @@ fn decode_dynamic(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     if let Some(format) = formats::sniff(bytes) {
         match format {
             formats::ImgFormat::Psd => {
-                return formats::decode_psd(bytes, MAX_DECODE_SIDE, MAX_DECODE_PIXELS)
-                    .map(image::DynamicImage::ImageRgba8);
+                return formats::decode_psd(
+                    bytes,
+                    MAX_DECODE_SIDE,
+                    MAX_DECODE_PIXELS,
+                    MAX_DECODE_ALLOC,
+                )
+                .map(image::DynamicImage::ImageRgba8);
             }
             formats::ImgFormat::Jxl => {
                 return formats::decode_jxl(
@@ -5657,6 +5677,10 @@ struct App {
     show_favorites: bool,
     /// 我的最愛各項目的種類（`None` = 找不到），以及上次檢查的時間
     favorites_kinds: Option<(Instant, Vec<Option<EntryKind>>)>,
+    /// 最後在我的最愛面板點選的項目。面板有焦點時 Delete 只從清單移除，不刪除檔案
+    favorites_focus: Option<PathBuf>,
+    /// 上一幀我的最愛面板的範圍；在面板外按下滑鼠就取消焦點
+    favorites_rect: Option<egui::Rect>,
     playback_interval_text: String,
     playback_error: Option<String>,
     about_open: bool,
@@ -5897,6 +5921,8 @@ impl App {
             tree_clicked: None,
             show_favorites,
             favorites_kinds: None,
+            favorites_focus: None,
+            favorites_rect: None,
             playback_interval_text: "1.0".to_string(),
             playback_error: None,
             about_open: false,
@@ -7265,6 +7291,13 @@ impl App {
         self.state
             .favorites
             .retain(|f| !paths.iter().any(|p| same_path(f, p)));
+        if self
+            .favorites_focus
+            .as_ref()
+            .is_some_and(|f| paths.iter().any(|p| same_path(f, p)))
+        {
+            self.favorites_focus = None;
+        }
         self.favorites_kinds = None;
         self.state.save();
     }
@@ -7294,6 +7327,7 @@ impl App {
             .as_ref()
             .map(|(_, k)| k.clone())
             .unwrap_or_default();
+        let mut new_focus = None;
         for (i, path) in self.state.favorites.iter().enumerate() {
             let kind = kinds.get(i).copied().flatten();
             let name = path
@@ -7302,7 +7336,11 @@ impl App {
                 // 磁碟根目錄沒有檔名，直接顯示路徑
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
             let name = display_name(&name);
-            let is_current = current.as_deref().is_some_and(|c| same_path(c, path));
+            let is_current = current.as_deref().is_some_and(|c| same_path(c, path))
+                || self
+                    .favorites_focus
+                    .as_deref()
+                    .is_some_and(|f| same_path(f, path));
             ui.horizontal(|ui| {
                 Self::file_type_icon(ui, kind.unwrap_or(EntryKind::Image));
                 let text = if kind.is_some() {
@@ -7317,9 +7355,13 @@ impl App {
                         ui.weak(tr(lang, "找不到這個項目"));
                     }
                 });
+                if resp.clicked() || resp.secondary_clicked() {
+                    new_focus = Some(path.clone());
+                }
                 if resp.clicked() && kind.is_some() {
                     actions.push(UiAction::Open(path.clone()));
                 }
+
                 resp.context_menu(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     ui.set_min_width(96.0);
@@ -7350,6 +7392,9 @@ impl App {
                     }
                 });
             });
+        }
+        if new_focus.is_some() {
+            self.favorites_focus = new_focus;
         }
     }
 
@@ -9082,8 +9127,33 @@ impl eframe::App for App {
             }
         }
 
+        // 在我的最愛面板以外的地方按下滑鼠，面板就失去焦點（面板沒顯示時也一樣）
+        let pressed_at = ctx.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.press_origin())
+                .flatten()
+        });
+        if self.favorites_rect.is_none()
+            || pressed_at.is_some_and(|p| !self.favorites_rect.is_some_and(|r| r.contains(p)))
+        {
+            self.favorites_focus = None;
+        }
+        // 我的最愛面板有焦點時，Delete（macOS 為 Cmd+Backspace）只把項目從清單移除，絕不刪除檔案
+        let favorite_delete = self.favorites_focus.is_some()
+            && (key(egui::Key::Delete)
+                || (cfg!(target_os = "macos")
+                    && !dialog_open
+                    && !typing_in_text
+                    && ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.command)));
+        if favorite_delete {
+            if let Some(path) = self.favorites_focus.take() {
+                self.remove_favorites(&[path]);
+            }
+        }
+
         // Delete：閱讀模式刪除目前的圖片或影片（會先跳出確認視窗）
-        if key(egui::Key::Delete) && !browsing && self.loading.is_none() {
+        if key(egui::Key::Delete) && !browsing && self.loading.is_none() && !favorite_delete {
             self.request_reading_delete();
         }
 
@@ -9107,7 +9177,7 @@ impl eframe::App for App {
             // macOS 的 Delete 鍵其實是 Backspace，「移到垃圾桶」的慣用快速鍵是 Cmd+Backspace
             let mac_delete = cfg!(target_os = "macos")
                 && ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.command);
-            if key(egui::Key::Delete) || mac_delete {
+            if (key(egui::Key::Delete) || mac_delete) && !favorite_delete {
                 self.request_delete(self.selected_paths(), false);
             }
             if cut_event {
@@ -9958,6 +10028,8 @@ impl eframe::App for App {
                     });
             }
 
+            // 面板這一幀有畫出來才會重新記錄範圍
+            self.favorites_rect = None;
             // ── 左側：資料夾樹 + 檔案清單 ──
             if self.show_sidebar {
                 let mut save_tree_height = false;
@@ -10088,14 +10160,16 @@ impl eframe::App for App {
                                 egui::RichText::new(tr(self.state.language, "我的最愛")).strong(),
                             );
                             ui.push_id("favorites", |ui| {
-                                egui::ScrollArea::both()
+                                let output = egui::ScrollArea::both()
                                     .min_scrolled_height(favorites_height)
                                     .max_height(favorites_height)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         self.favorites_panel_ui(ui, &mut actions);
                                     });
+                                self.favorites_rect = Some(output.inner_rect);
                             });
+
                             let (split_rect, split_response) = ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), 8.0),
                                 egui::Sense::drag(),
