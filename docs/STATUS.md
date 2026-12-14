@@ -77,8 +77,8 @@
 | T-10 | ~~Dependabot 沒有排除 eframe / egui~~ | **已處理（2026-12-12，待驗證）**：`.github/dependabot.yml` 對 `eframe` 與 `egui*` 加入 ignore（major 與 minor，保留 patch）。推上 GitHub 後確認 Dependabot 不再開 0.38 的 PR；已開著的舊 PR 要手動關閉。**作者確認已不再出現（已驗證）** |
 | T-11 | ~~專案根目錄殘留檔案~~ | **已處理（2026-12-12）**：`src/main.rs.bak` 與 `feature.diff` 已移到資源回收桶 |
 | T-12 | README 與實際點擊操作不符 | README 寫「點畫面左／右側翻頁」，實際是左鍵一律下一頁、右鍵一律上一頁。**由作者手動處理，Claude Code 不要動**。2026-12-12 作者確認程式行為正確，依作者指示改為「滑鼠左鍵／右鍵（閱讀時）｜下一頁／上一頁」（中英文），**已處理** |
-| T-13 | 發布前：版本號與文件同步 | 見下方第六節。2026-12-14 版本號 2.3.0，CHANGELOG 日期、README 下載檔名與 SHA-256 已更新，授權已核對並完成打包（`release/v2.3.0/`），待推送發布 |
-| T-14 | chrono 已停止維護 | 2026-12-14 更新到 0.4.46（只多了「停止維護」的說明，以及 6～8 月的時區溢位等修正）。RUSTSEC-2026-0543 是 INFO 等級的「unmaintained」通知，沒有修補版本，作者建議改用 jiff 或 time。本專案只在 `format_entry_info` 與圖片資訊視窗格式化日期，另外 `vendor/egui-video` 與它的相依 `timer` 0.2.0 也用到；日後要換掉必須連同 vendor 一起改。Dependabot PR #11（同樣升到 0.4.46）可以關閉 |
+| T-13 | 發布前：版本號與文件同步 | 見下方第六節。2.3.0 已於 2026-12-14 發布（PR #12，標籤 `2.3.0`） |
+| T-14 | chrono 已停止維護 | 2026-12-14 更新到 0.4.46（只多了「停止維護」的說明，以及 6～8 月的時區溢位等修正）。RUSTSEC-2026-0543 是 INFO 等級的「unmaintained」通知，沒有修補版本，作者建議改用 jiff 或 time。本專案只在 `format_entry_info` 與圖片資訊視窗格式化日期，另外 `vendor/egui-video` 與它的相依 `timer` 0.2.0 也用到；日後要換掉必須連同 vendor 一起改。Dependabot PR #11（同樣升到 0.4.46）已於 2026-12-14 合併 |
 
 ---
 
@@ -160,7 +160,7 @@
 
 ---
 
-## 六、發布前最後一步（2.3.0 已打包，待發布）
+## 六、發布前最後一步（2.3.0 已完成）
 
 這一項刻意排在所有 BUG 與功能之後，避免中途反覆調整版本號。
 
@@ -173,7 +173,7 @@
 4. ~~README 功能說明~~ 已更新（新圖片格式、我的最愛、明度調整、放大鏡設定、圖片資訊、樹狀資料夾跟隨、限制說明）
 5. ~~新套件的授權文件~~ 已處理：`THIRD_PARTY_NOTICES.md` 相依清單與 SQLite 一節、`docs/LICENSE_STATUS.md` 套件數（564）、`docs/SBOM.spdx.json`（439 個套件）；授權原文放進本機 `release/license-staging/licenses/`
 6. ~~授權核對與打包~~ 2026-12-14 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.3.0.txt`）：Windows 版每個套件都有授權原文，補上 zerocopy-derive，新增 SQLite 公眾領域聲明，chrono-0.4.45 與 crunchy 移出發布包；FFmpeg 仍為 LGPL 2.1-or-later（GPL／version3／nonfree 皆為 0），exe 只匯入 Windows 系統 DLL 與 VC++ 執行階段。`package-windows.ps1` 與 `tools/make-release-windows.ps1` 已執行，成品在本機 `release/v2.3.0/`（ZIP、沿用 2.2.0 的 FFmpeg 原始碼包〔FFmpeg 組態未變〕、`SHA256SUMS.txt`、`RELEASE_NOTES.md`），校驗碼已核對
-7. 發布：**待作者測試後推送**。推送、合併 PR、打標籤 `2.3.0`、建立 GitHub Release 並上傳 `release/v2.3.0/` 的三個檔案
+7. ~~發布~~ 2026-12-14 已發布：PR #12 合併（CI 的 fmt、clippy、audit、deny 全部通過），標籤 `2.3.0` 指向 `08abf2e`，GitHub Release「RY MangaReader 2.3.0」附上 Windows ZIP、FFmpeg 原始碼包與 `SHA256SUMS.txt`，下載回來核對 SHA-256 與本機一致。同一天 Dependabot 的 PR #11（chrono 0.4.46）也已合併，內容與本分支相同，合併後的 main 與打包時的分支沒有差異
 
 <details><summary>2.2.0 的紀錄</summary>
 
