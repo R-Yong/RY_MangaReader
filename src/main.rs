@@ -7446,37 +7446,34 @@ impl App {
         }
     }
 
-    /// 「圖片資訊」視窗的內容：閱讀時是目前這一頁，播放影片時是影片，瀏覽時是選取的項目
-    fn image_info_rows(&mut self) -> Vec<(&'static str, String)> {
-        let mut rows: Vec<(&'static str, String)> = Vec::new();
+    /// 「圖片資訊」視窗的內容，每一段是一個項目：閱讀時是畫面上顯示的每一頁（雙頁並排時兩頁，
+    /// 依閱讀順序），播放影片時是影片，瀏覽時是選取的項目
+    fn image_info_sections(&mut self, ctx: &egui::Context) -> Vec<Vec<(&'static str, String)>> {
         let location = |p: &Path| display_name(&p.to_string_lossy());
-        if let Some(book) = &self.book {
+        if self.book.is_some() {
+            let pages = self.visible_pages(ctx);
+            let Some(book) = &self.book else {
+                return Vec::new();
+            };
             let len = book.len();
-            let i = self.page.min(len.saturating_sub(1));
-            rows.push(("名稱", display_name(&book.name(i))));
-            if let Some(p) = &self.book_path {
-                rows.push(("位置", location(p)));
-            }
-            rows.push(("頁碼", format!("{} / {len}", i + 1)));
-            if let Some(Slot::Ready(image)) = self.cache.get(&i) {
-                if let Some(meta) = image.meta {
-                    rows.push(("格式", meta.format.to_string()));
-                    rows.push(("原始尺寸", format!("{} × {}", meta.width, meta.height)));
-                    if let Some(n) = meta.file_bytes {
-                        rows.push(("檔案大小", format_size(n)));
+            let mut sections = Vec::new();
+            for (n, &i) in pages.iter().enumerate() {
+                let mut rows: Vec<(&'static str, String)> = Vec::new();
+                rows.push(("名稱", display_name(&book.name(i))));
+                // 同一本書的頁面位置都一樣，只在第一段顯示
+                if n == 0 {
+                    if let Some(p) = &self.book_path {
+                        rows.push(("位置", location(p)));
                     }
                 }
-                if let Some((tex, _)) = image.frames.first() {
-                    rows.push((
-                        "顯示尺寸",
-                        format!("{} × {}", tex.size.x as u32, tex.size.y as u32),
-                    ));
-                }
-                if image.frames.len() > 1 {
-                    rows.push(("畫格數", image.frames.len().to_string()));
-                }
+                rows.push(("頁碼", format!("{} / {len}", i + 1)));
+                self.page_info_rows(i, &mut rows);
+                sections.push(rows);
             }
-        } else if let (Some(player), Some(path)) = (&self.video_player, &self.book_path) {
+            return sections;
+        }
+        let mut rows: Vec<(&'static str, String)> = Vec::new();
+        if let (Some(player), Some(path)) = (&self.video_player, &self.book_path) {
             if self.info_file_size.as_ref().map(|(p, _)| p) != Some(path) {
                 let size = std::fs::metadata(path).ok().map(|m| m.len());
                 self.info_file_size = Some((path.clone(), size));
@@ -7504,12 +7501,39 @@ impl App {
             let modified: chrono::DateTime<chrono::Local> = entry.modified.into();
             rows.push(("修改日期", modified.format("%Y-%m-%d %H:%M").to_string()));
         }
-        rows
+        if rows.is_empty() {
+            Vec::new()
+        } else {
+            vec![rows]
+        }
+    }
+
+    /// 已解碼頁面的格式、尺寸等資訊；還沒解碼好就不加
+    fn page_info_rows(&self, i: usize, rows: &mut Vec<(&'static str, String)>) {
+        let Some(Slot::Ready(image)) = self.cache.get(&i) else {
+            return;
+        };
+        if let Some(meta) = image.meta {
+            rows.push(("格式", meta.format.to_string()));
+            rows.push(("原始尺寸", format!("{} × {}", meta.width, meta.height)));
+            if let Some(n) = meta.file_bytes {
+                rows.push(("檔案大小", format_size(n)));
+            }
+        }
+        if let Some((tex, _)) = image.frames.first() {
+            rows.push((
+                "顯示尺寸",
+                format!("{} × {}", tex.size.x as u32, tex.size.y as u32),
+            ));
+        }
+        if image.frames.len() > 1 {
+            rows.push(("畫格數", image.frames.len().to_string()));
+        }
     }
 
     fn image_info_window(&mut self, ctx: &egui::Context) {
         let lang = self.state.language;
-        let rows = self.image_info_rows();
+        let sections = self.image_info_sections(ctx);
         let mut open = true;
         egui::Window::new(tr(lang, "圖片資訊"))
             .open(&mut open)
@@ -7517,19 +7541,27 @@ impl App {
             .resizable(true)
             .default_width(320.0)
             .show(ctx, |ui| {
-                if rows.is_empty() {
+                if sections.is_empty() {
                     ui.label(tr(lang, "沒有選取的項目"));
                     return;
                 }
+                // 所有段落放在同一個表格裡，兩頁的欄位才會對齊；段落之間畫一列分隔線
                 egui::Grid::new("image_info")
                     .num_columns(2)
                     .striped(true)
                     .show(ui, |ui| {
-                        for (label, value) in &rows {
-                            ui.label(tr(lang, label));
-                            // 長路徑換行顯示，並可選取複製
-                            ui.add(egui::Label::new(value.as_str()).wrap().selectable(true));
-                            ui.end_row();
+                        for (n, rows) in sections.iter().enumerate() {
+                            if n > 0 {
+                                ui.separator();
+                                ui.separator();
+                                ui.end_row();
+                            }
+                            for (label, value) in rows {
+                                ui.label(tr(lang, label));
+                                // 長路徑換行顯示，並可選取複製
+                                ui.add(egui::Label::new(value.as_str()).wrap().selectable(true));
+                                ui.end_row();
+                            }
                         }
                     });
             });
