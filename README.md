@@ -9,7 +9,7 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 
 ## 功能特色
 
-- 支援 JPG、PNG、GIF、BMP、WebP、TIFF、PSD / PSB、AVIF、JPEG XL 圖片，以及 CLIP STUDIO PAINT 的 .clip 檔（顯示畫布預覽圖）。
+- 支援 JPG、PNG、GIF、BMP、WebP、TIFF、PSD / PSB、AVIF、JPEG XL、SVG / SVGZ 圖片，以及 CLIP STUDIO PAINT 的 .clip 檔（顯示畫布預覽圖）。
 - 支援 PDF 閱讀，逐頁繪製並提供縮圖預覽。
 - 支援 WebM、FLV、MPG/MPEG、MKV、AVI、WMV、RMVB、MP4、MOV 等影片格式（使用 FFmpeg 解碼）。
 - 支援資料夾、ZIP / CBZ、RAR / CBR、7z / CB7。
@@ -231,6 +231,7 @@ SHA-256: 580a62658e43f54e70dfeac924fa84202512a2437a2d54e670b64501ee3530e1
 - PSD / PSB 只顯示 Photoshop 存檔時合成好的整張圖，不個別處理圖層；存檔時關閉「最大相容性」的檔案可能沒有合成圖。支援 RGB、灰階、CMYK、索引色、點陣圖模式，Lab 與多重色版模式不支援。
 - CLIP STUDIO PAINT 的 .clip 檔只顯示檔案內附的畫布預覽圖；大畫布的預覽圖會被縮小（例如 6031×6853 的畫布，預覽只有約 1/4 大小）。
 - AVIF 與 JPEG XL 只顯示第一格，不播放動畫；AVIF 的透明度不保留。不支援 HEIC。
+- SVG 以白色為底色、以適合螢幕的解析度繪製成圖片（長邊至少 2048、最多 8192 像素），所以「圖片資訊」的原始尺寸是繪製後的尺寸。不執行 SVG 裡的動畫與指令碼；為了安全，不讀取 SVG 引用的外部檔案或網址，只顯示內嵌在檔案裡的圖片。文字使用系統已安裝的字型。
 - GIF 與動態 WebP 動畫不套用濾鏡。
 
 ### PDF

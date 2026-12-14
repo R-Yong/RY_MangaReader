@@ -61,6 +61,10 @@ as declared by their package manifests.
 - fastrand 2.5.0
 - fearless_simd 0.7.0
 - fearless_simd 1.3.0
+- filtra 0.1.1
+- filtra_core 0.1.1
+- filtra_kernels 0.1.1
+- filtra_types 0.1.1
 - glifo 0.4.0
 - hayro 0.9.0
 - hayro-ccitt 0.5.0
@@ -81,7 +85,11 @@ as declared by their package manifests.
 - pin-project-lite 0.2.19
 - portable-atomic 1.15.0
 - portable-atomic-util 0.2.8
+- resvg 0.51.0
 - rustc-hash 2.1.4
+- simplecss 0.2.2
+- svgtypes 0.16.2
+- usvg 0.51.0
 - utf8_iter 1.1.0
 - utf_types 1.0.0
 - vello_common 0.3.0
@@ -95,6 +103,10 @@ as declared by their package manifests.
 - cexpr 0.6.0
 - rustc-hash 1.1.0
 
+### BSD-2-Clause
+
+- arrayref 0.3.9
+
 ### BSD-2-Clause OR Apache-2.0 OR MIT
 
 - zerocopy 0.8.66
@@ -104,6 +116,8 @@ as declared by their package manifests.
 - alloc-no-stdlib 2.0.4
 - alloc-stdlib 0.2.4
 - bindgen 0.69.5
+- tiny-skia 0.12.0
+- tiny-skia-path 0.12.0
 
 ### BSD-3-Clause AND MIT
 
@@ -138,7 +152,11 @@ as declared by their package manifests.
 - color_quant 1.1.0
 - crunchy 0.2.4
 - fax 0.2.7
+- float-cmp 0.9.0
+- fontdb 0.24.0
 - glutin-winit 0.5.0
+- harfrust 0.16.2
+- imagesize 0.15.0
 - libsqlite3-sys 0.41.0
 - memoffset 0.9.1
 - nom 7.1.3
@@ -146,10 +164,13 @@ as declared by their package manifests.
 - phf_generator 0.13.1
 - phf_macros 0.13.1
 - phf_shared 0.13.1
+- pico-args 0.5.0
 - rfd 0.18.0
+- rgb 0.8.53
 - rusqlite 0.44.0
 - sdl2 0.39.0
 - simd-adler32 0.3.10
+- strict-num 0.1.1
 - synstructure 0.14.0
 - tiff 0.11.3
 - tracing 0.1.44
@@ -158,6 +179,7 @@ as declared by their package manifests.
 - winnow 1.0.5
 - winresource 0.1.34
 - xml-rs 0.8.29
+- xmlwriter 0.1.0
 - zip 9.9.0
 
 ### MIT AND Zlib
@@ -170,6 +192,7 @@ as declared by their package manifests.
 - anyhow 1.0.105
 - arboard 3.7.0
 - arrayvec 0.7.9
+- base64 0.23.1
 - bitflags 2.13.2
 - bumpalo 3.20.4
 - cc 1.13.0
@@ -178,6 +201,7 @@ as declared by their package manifests.
 - cmake 0.1.58
 - crc32fast 1.5.6
 - crossbeam-utils 0.8.23
+- data-url 0.3.2
 - displaydoc 0.2.7
 - document-features 0.2.12
 - ecolor 0.29.1
@@ -223,6 +247,7 @@ as declared by their package manifests.
 - litrs 1.1.0
 - lock_api 0.4.14
 - log 0.4.35
+- memmap2 0.9.12
 - num-traits 0.2.19
 - once_cell 1.21.4
 - parking_lot 0.12.5
@@ -235,10 +260,12 @@ as declared by their package manifests.
 - quote 1.0.47
 - read-fonts 0.41.0
 - read-fonts 0.46.0
+- read-fonts 0.47.0
 - regex 1.13.2
 - regex-automata 0.4.19
 - regex-syntax 0.8.12
 - ringbuf 0.5.3
+- roxmltree 0.21.3
 - rustversion 1.0.23
 - scopeguard 1.2.0
 - serde 1.0.230
@@ -250,6 +277,7 @@ as declared by their package manifests.
 - siphasher 1.0.4
 - skrifa 0.44.0
 - skrifa 0.49.0
+- skrifa 0.50.0
 - smallvec 1.16.6
 - smol_str 0.2.2
 - stable_deref_trait 1.2.1
@@ -265,6 +293,8 @@ as declared by their package manifests.
 - toml_writer 1.2.0+spec-1.1.0
 - ttf-parser 0.25.1
 - typed-path 0.13.0
+- unicode-bidi 0.3.18
+- unicode-script 0.5.9
 - unicode-segmentation 1.13.3
 - unrar 0.5.8
 - unrar_sys 0.5.8
@@ -301,6 +331,7 @@ as declared by their package manifests.
 - lazycell 1.3.0
 - minimal-lexical 0.2.1
 - quick-error 2.0.1
+- unicode-vo 0.1.0
 - vcpkg 0.2.15
 - version_check 0.9.5
 - winapi 0.3.9
@@ -343,12 +374,14 @@ as declared by their package manifests.
 ### Zlib
 
 - foldhash 0.2.0
+- slotmap 1.1.1
 - zlib-rs 0.6.9
 
 ### Zlib OR Apache-2.0 OR MIT
 
 - bytemuck 1.25.2
 - bytemuck_derive 1.12.1
+- tinyvec 1.13.3
 
 ## 3. Local Vendor Dependencies
 

@@ -40,7 +40,7 @@
 | **UnRAR 原始碼**（`unrar_sys 0.5.8` 把 RARLAB 的 C++ 原始碼編進執行檔） | RARLAB 自訂授權：可用於任何軟體解壓縮 RAR、免費；**不得用來重建 RAR 壓縮演算法**；散布修改版時須在文件與原始碼註解中聲明此限制 | **與 GPL 不相容**（見下） |
 | SDL2（`sdl2-sys` 內建、靜態連結） | zlib license | 寬鬆，無衝突；內建版本未確認 |
 | SQLite 3.55.0（`libsqlite3-sys` 內建、靜態連結，只用來唯讀開啟 .clip 檔的預覽圖） | 公眾領域（public domain） | 無義務、無衝突 |
-| 其餘 Rust 套件（共 535 個，不含本專案） | 多為 MIT / Apache-2.0 / BSD / zlib / Unicode-3.0 等（**未逐一驗證**） | 見 `SBOM.spdx.json`；請用 `cargo license` / `cargo deny` 驗證 |
+| 其餘 Rust 套件（共 564 個，不含本專案） | 多為 MIT / Apache-2.0 / BSD / zlib / Unicode-3.0 等（**未逐一驗證**） | 見 `SBOM.spdx.json`；請用 `cargo license` / `cargo deny` 驗證 |
 
 ### UnRAR 與 GPL 的衝突（本次審核的重要發現）
 

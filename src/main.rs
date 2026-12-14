@@ -28,6 +28,7 @@ use image_filter::{FilterAlgo, FilterBasis, FilterSettings};
 /// 圖片副檔名。實際解碼依檔頭判斷（`formats::sniff`），副檔名只用來決定清單裡哪些檔案算圖片。
 const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "psd", "psb", "avif", "jxl", "clip",
+    "svg", "svgz",
 ];
 const VIDEO_EXTS: &[&str] = &[
     "webm", "flv", "mpg", "mpeg", "mkv", "avi", "wmv", "rmvb", "mp4", "mov",
@@ -73,6 +74,8 @@ const MAX_7Z_MEMORY_KB: usize = 512 * 1024;
 const MAX_DECODE_SIDE: u32 = 20_000; // 解碼時圖片單邊最大像素
 const MAX_DECODE_PIXELS: u64 = 80_000_000; // 解碼時圖片總像素上限（約 8000 萬像素）
 const MAX_DECODE_ALLOC: u64 = 384 << 20; // 解碼時記憶體配置上限
+                                         // SVG 是文字檔，解析後的結構會比原檔大上數倍；原檔（svgz 為解壓縮後）超過這個大小就不解析
+const MAX_SVG_TEXT_BYTES: u64 = 64 << 20;
 
 /// 預覽縮圖的大小：預設值與滑桿範圍。Ctrl+滾輪每一格調整 `THUMB_SIZE_STEP`，範圍與滑桿相同。
 const THUMB_SIZE_DEFAULT: f32 = 170.0;
@@ -396,6 +399,16 @@ fn decode_dynamic(bytes: &[u8]) -> Result<image::DynamicImage, String> {
             }
             formats::ImgFormat::Avif => {
                 return decode_avif(bytes).map(image::DynamicImage::ImageRgba8);
+            }
+            formats::ImgFormat::Svg => {
+                return formats::decode_svg(
+                    bytes,
+                    MAX_SVG_TEXT_BYTES,
+                    MAX_DECODE_SIDE,
+                    MAX_DECODE_PIXELS,
+                    MAX_DECODE_ALLOC,
+                )
+                .map(image::DynamicImage::ImageRgba8);
             }
             formats::ImgFormat::Clip => {
                 let preview = formats::clip_preview(bytes, MAX_ENTRY_BYTES)?;
@@ -4583,6 +4596,13 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::Japanese, "AVIF 檔案損毀或不支援") => {
             "AVIF ファイルが破損しているか、対応していません"
         }
+        (Language::SimplifiedChinese, "SVG 檔案損毀或不支援") => "SVG 文件损坏或不受支持",
+        (Language::English, "SVG 檔案損毀或不支援") => {
+            "The SVG file is damaged or unsupported"
+        }
+        (Language::Japanese, "SVG 檔案損毀或不支援") => {
+            "SVG ファイルが破損しているか、対応していません"
+        }
         (Language::SimplifiedChinese, "CLIP 檔案沒有可顯示的預覽圖") => {
             "CLIP 文件没有可显示的预览图"
         }
@@ -4771,6 +4791,7 @@ const LOCALIZED_MESSAGES: &[&str] = &[
     "JPEG XL 檔案損毀或不支援",
     "AVIF 檔案損毀或不支援",
     "CLIP 檔案沒有可顯示的預覽圖",
+    "SVG 檔案損毀或不支援",
     "PDF 頁面損毀，繪製時發生錯誤",
     "讀取頁面時發生內部錯誤（檔案可能已損毀）",
     "PDF 檔案在載入前已變更，請重新開啟",
@@ -10644,8 +10665,9 @@ impl eframe::App for App {
                     tr(self.state.language, "漫畫 / 圖片 / 影片"),
                     &[
                         "zip", "cbz", "rar", "cbr", "7z", "cb7", "jpg", "jpeg", "png", "gif",
-                        "bmp", "webp", "tif", "tiff", "psd", "psb", "avif", "jxl", "clip", "pdf",
-                        "webm", "flv", "mpg", "mpeg", "mkv", "avi", "wmv", "rmvb", "mp4", "mov",
+                        "bmp", "webp", "tif", "tiff", "psd", "psb", "avif", "jxl", "clip", "svg",
+                        "svgz", "pdf", "webm", "flv", "mpg", "mpeg", "mkv", "avi", "wmv", "rmvb",
+                        "mp4", "mov",
                     ],
                 )
                 .pick_file()

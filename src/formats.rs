@@ -5,6 +5,8 @@
 //! 依檔頭特徵碼判斷圖片格式。副檔名寫錯的檔案也能正確解碼，
 //! 「圖片資訊」視窗顯示的格式也以這裡的判斷為準。
 
+use resvg::{tiny_skia, usvg};
+
 /// 程式認得的圖片格式
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ImgFormat {
@@ -19,6 +21,7 @@ pub enum ImgFormat {
     Avif,
     Jxl,
     Clip,
+    Svg,
 }
 
 impl ImgFormat {
@@ -36,6 +39,7 @@ impl ImgFormat {
             ImgFormat::Avif => "AVIF",
             ImgFormat::Jxl => "JPEG XL",
             ImgFormat::Clip => "CLIP",
+            ImgFormat::Svg => "SVG",
         }
     }
 }
@@ -79,6 +83,10 @@ pub fn sniff(b: &[u8]) -> Option<ImgFormat> {
     }
     if is_avif(b) {
         return Some(ImgFormat::Avif);
+    }
+    // 文字格式放最後：二進位格式的檔頭都不會以 `<` 或 gzip 標記開頭，不會誤判
+    if is_svg(b) {
+        return Some(ImgFormat::Svg);
     }
     None
 }
@@ -554,6 +562,251 @@ fn clip_sqlite_chunk(data: &[u8]) -> Option<&[u8]> {
     None
 }
 
+// ---------------------------------------------------------------------------
+// SVG / SVGZ：usvg 解析、resvg 繪製
+// ---------------------------------------------------------------------------
+
+const SVG_FAILED: &str = "SVG 檔案損毀或不支援";
+const SVG_TOO_LARGE: &str = "檔案太大，已略過";
+/// 判斷是不是 SVG 時最多看開頭這麼多位元組（svgz 也只解開這麼多）
+const SVG_SNIFF_BYTES: usize = 16 << 10;
+/// 解析時允許的最大巢狀深度（含 `<use>` 展開）。usvg 預設 1024；
+/// 真實檔案很少超過幾十層，壓低可以減少遞迴深度與巢狀圖層佔用的記憶體
+const SVG_MAX_DEPTH: u32 = 256;
+/// 解析與繪製都是遞迴，深層巢狀的檔案在預設 2 MiB 的執行緒堆疊上可能溢位；
+/// 堆疊溢位會直接結束程式（catch_unwind 攔不到），所以另開一條大堆疊的執行緒來做
+const SVG_STACK_BYTES: usize = 64 << 20;
+/// 向量圖放大不會糊：小圖示先放大到長邊至少這麼多像素再繪製，符合視窗顯示時才清楚
+const SVG_MIN_LONG_SIDE: f32 = 2048.0;
+/// 長邊最多繪製到這麼多像素；再大的畫布只會浪費記憶體，顯示時也會縮小
+const SVG_MAX_LONG_SIDE: f32 = 8192.0;
+
+/// 文字開頭（跳過 BOM、空白、`<?xml ?>`、註解、DOCTYPE）的第一個元素是 `<svg` 就是 SVG。
+/// 不只找字串裡有沒有 `<svg`，避免把內嵌 SVG 的 HTML 當成圖片。
+/// gzip 壓縮的 svgz 只解開開頭一小段來判斷。
+pub fn is_svg(b: &[u8]) -> bool {
+    use std::io::Read;
+    if b.starts_with(&[0x1F, 0x8B]) {
+        let mut head = Vec::with_capacity(SVG_SNIFF_BYTES);
+        // 只要開頭；後面讀不到或資料毀損都不影響判斷
+        let _ = flate2::read::GzDecoder::new(b)
+            .take(SVG_SNIFF_BYTES as u64)
+            .read_to_end(&mut head);
+        return svg_text_head(&head);
+    }
+    svg_text_head(&b[..b.len().min(SVG_SNIFF_BYTES)])
+}
+
+fn svg_text_head(b: &[u8]) -> bool {
+    /// 跳過到 `end` 之後；找不到（開頭這段裡沒結束）就當成不是 SVG
+    fn skip_past<'a>(s: &'a [u8], end: &[u8]) -> Option<&'a [u8]> {
+        let i = s.windows(end.len()).position(|w| w == end)?;
+        Some(&s[i + end.len()..])
+    }
+    let mut s = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
+    loop {
+        s = s.trim_ascii_start();
+        let next = if s.starts_with(b"<?") {
+            skip_past(s, b"?>")
+        } else if s.starts_with(b"<!--") {
+            skip_past(s, b"-->")
+        } else if s.len() >= 9 && s[..9].eq_ignore_ascii_case(b"<!DOCTYPE") {
+            // DOCTYPE 可能帶 [ ... ] 內部子集（裡面可以有 >），要跳過整個子集
+            let gt = s.iter().position(|&c| c == b'>');
+            let bracket = s.iter().position(|&c| c == b'[');
+            match (bracket, gt) {
+                (Some(br), Some(gt)) if br < gt => {
+                    skip_past(&s[br..], b"]").and_then(|rest| skip_past(rest, b">"))
+                }
+                (_, Some(gt)) => Some(&s[gt + 1..]),
+                _ => None,
+            }
+        } else {
+            break;
+        };
+        match next {
+            Some(rest) => s = rest,
+            None => return false,
+        }
+    }
+    // 根元素 `<svg` 或帶命名空間前綴的 `<svg:svg`，後面必須接空白、`>` 或 `/`
+    let rest = s
+        .strip_prefix(b"<svg:svg")
+        .or_else(|| s.strip_prefix(b"<svg"));
+    matches!(rest.and_then(|r| r.first()), Some(c) if c.is_ascii_whitespace() || *c == b'>' || *c == b'/')
+}
+
+/// 把 SVG（或 svgz）繪製成點陣圖。
+/// - 不讀取任何外部檔案或網址，只接受內嵌（data URL）的圖片；
+/// - 內嵌點陣圖先看檔頭宣告的尺寸，單張與合計都受像素上限限制，避免小檔案宣告巨大尺寸吃光記憶體；
+/// - 畫布大小依長邊上下限、`max_side`、`max_pixels` 決定，再依巢狀圖層數估計記憶體，
+///   超過 `max_alloc` 就降低繪製解析度，而不是整張失敗；
+/// - 背景填白：SVG 多半是透明底的黑色線條，放在深色主題的背景上會看不見，和瀏覽器的顯示一致。
+pub fn decode_svg(
+    data: &[u8],
+    max_text_bytes: u64,
+    max_side: u32,
+    max_pixels: u64,
+    max_alloc: u64,
+) -> Result<image::RgbaImage, String> {
+    use std::io::Read;
+    let text = if data.starts_with(&[0x1F, 0x8B]) {
+        // svgz：解壓縮後的大小也要受限，防止壓縮炸彈
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(data)
+            .take(max_text_bytes + 1)
+            .read_to_end(&mut out)
+            .map_err(|_| SVG_FAILED.to_string())?;
+        out
+    } else {
+        data.to_vec()
+    };
+    if text.len() as u64 > max_text_bytes {
+        return Err(SVG_TOO_LARGE.to_string());
+    }
+    std::thread::Builder::new()
+        .name("svg-render".into())
+        .stack_size(SVG_STACK_BYTES)
+        .spawn(move || render_svg(&text, max_side, max_pixels, max_alloc))
+        .map_err(|_| SVG_FAILED.to_string())?
+        .join()
+        .unwrap_or_else(|_| Err(SVG_FAILED.to_string()))
+}
+
+/// 系統字型只在第一次遇到 SVG 文字時載入一次（字型檔以 mmap 讀取，不整個載入記憶體），之後共用
+fn svg_fonts() -> &'static usvg::FontdbResolver {
+    static FONTS: std::sync::OnceLock<usvg::FontdbResolver> = std::sync::OnceLock::new();
+    FONTS.get_or_init(usvg::FontdbResolver::system)
+}
+
+fn render_svg(
+    text: &[u8],
+    max_side: u32,
+    max_pixels: u64,
+    max_alloc: u64,
+) -> Result<image::RgbaImage, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let text = std::str::from_utf8(text).map_err(|_| SVG_FAILED.to_string())?;
+    let opt = usvg::Options {
+        max_depth: SVG_MAX_DEPTH,
+        ..Default::default()
+    };
+    // 內嵌點陣圖合計的像素預算：解碼後每像素 4 位元組，與單張解碼的記憶體上限相同
+    let raster_budget = AtomicU64::new(max_alloc / 4);
+    let default_data = usvg::ImageHrefResolver::default_data_resolver();
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|mime, data, opts, resolvers| {
+                if let Ok(format) = image::guess_format(&data) {
+                    if matches!(
+                        format,
+                        image::ImageFormat::Png
+                            | image::ImageFormat::Jpeg
+                            | image::ImageFormat::Gif
+                            | image::ImageFormat::WebP
+                    ) {
+                        let (w, h) = image::ImageReader::with_format(
+                            std::io::Cursor::new(&data[..]),
+                            format,
+                        )
+                        .into_dimensions()
+                        .ok()?;
+                        let pixels = w as u64 * h as u64;
+                        if w > max_side || h > max_side || pixels > max_pixels {
+                            return None;
+                        }
+                        // 預算不夠就略過這張內嵌圖，其餘內容照常繪製
+                        raster_budget
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                                left.checked_sub(pixels)
+                            })
+                            .ok()?;
+                    }
+                }
+                // 巢狀 SVG 也走這裡：usvg 會用同一組 resolver 解析它，上面的檢查一樣適用
+                default_data(mime, data, opts, resolvers)
+            }),
+            // 不讀外部檔案（usvg 預設會依路徑讀本機檔案）也不連網
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: svg_fonts(),
+    };
+    let tree = usvg::Tree::from_str(text, &opt, &resolvers).map_err(|_| SVG_FAILED.to_string())?;
+
+    let size = tree.size();
+    let (w, h) = (size.width(), size.height());
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(SVG_FAILED.to_string());
+    }
+    let long = w.max(h);
+    let mut scale = (SVG_MIN_LONG_SIDE / long).max(1.0);
+    scale = scale
+        .min(SVG_MAX_LONG_SIDE / long)
+        .min(max_side as f32 / long);
+    let pixels_at = |s: f32| (w * s).ceil().max(1.0) as f64 * (h * s).ceil().max(1.0) as f64;
+    if pixels_at(scale) > max_pixels as f64 {
+        scale *= (max_pixels as f64 / pixels_at(scale)).sqrt() as f32;
+    }
+    // resvg 每一層需要獨立合成的群組（透明度、遮罩、濾鏡等）都會配置一張畫布大小的圖層，
+    // 巢狀時同時存在。依最深的層數估計記憶體，超過上限就降低解析度
+    let layers = 1.0 + f64::from(svg_layer_depth(tree.root()));
+    let bytes_at = |s: f32| pixels_at(s) * 4.0 * layers;
+    if bytes_at(scale) > max_alloc as f64 {
+        // 開根號後無條件捨去可能還差一點，多乘 0.99 留餘裕
+        scale *= ((max_alloc as f64 / bytes_at(scale)).sqrt() * 0.99) as f32;
+    }
+    let pw = (w * scale).ceil().max(1.0) as u32;
+    let ph = (h * scale).ceil().max(1.0) as u32;
+
+    let mut pixmap = tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| SVG_FAILED.to_string())?;
+    pixmap.fill(tiny_skia::Color::WHITE);
+    let transform = tiny_skia::Transform::from_scale(pw as f32 / w, ph as f32 / h);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    // 底色是不透明的白色，畫完每個像素的 alpha 都是 255，預乘 alpha 的資料可以直接當一般 RGBA 用
+    image::RgbaImage::from_raw(pw, ph, pixmap.take()).ok_or_else(|| SVG_FAILED.to_string())
+}
+
+/// 繪製時最多同時存在幾張「畫布大小」的圖層（不含最底下的畫布本身）
+fn svg_layer_depth(group: &usvg::Group) -> u32 {
+    fn mask_depth(mask: &usvg::Mask) -> u32 {
+        1 + svg_layer_depth(mask.root()).max(mask.mask().map_or(0, mask_depth))
+    }
+    let own = u32::from(group.should_isolate());
+    // 遮罩、裁切路徑會在群組的圖層之外再配置一張，和子項目的圖層不同時存在，取最大值即可
+    let mut deepest = group.mask().map_or(0, mask_depth);
+    if let Some(clip) = group.clip_path() {
+        deepest = deepest.max(1 + svg_layer_depth(clip.root()));
+    }
+    for node in group.children() {
+        let depth = match node {
+            usvg::Node::Group(g) => svg_layer_depth(g),
+            usvg::Node::Text(t) => svg_layer_depth(t.flattened()),
+            // 巢狀 SVG 先畫到一張畫布大小的暫存圖層
+            usvg::Node::Image(image) => match image.kind() {
+                usvg::ImageKind::SVG(tree) => 1 + svg_layer_depth(tree.root()),
+                _ => 0,
+            },
+            usvg::Node::Path(path) => {
+                let paints = [
+                    path.fill().map(|f| f.paint()),
+                    path.stroke().map(|s| s.paint()),
+                ];
+                paints
+                    .into_iter()
+                    .flatten()
+                    .map(|paint| match paint {
+                        usvg::Paint::Pattern(pattern) => 1 + svg_layer_depth(pattern.root()),
+                        _ => 0,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            }
+        };
+        deepest = deepest.max(depth);
+    }
+    own + deepest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +1020,218 @@ mod tests {
         // 區塊被截斷
         let cut = &clip[..clip.len() - 20];
         assert!(read_clip_compact(&mut std::io::Cursor::new(cut), 1 << 20).is_err());
+    }
+
+    // ---- SVG ----
+
+    const ALLOC: u64 = 384 << 20;
+
+    fn svg(text: &str) -> Result<image::RgbaImage, String> {
+        decode_svg(text.as_bytes(), 64 << 20, 20_000, 80_000_000, ALLOC)
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn base64(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                if i <= c.len() {
+                    out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// 1×1 的紅色 PNG，再把 IHDR 改成宣告的尺寸（CRC 重新計算，檔頭看起來完全正常）
+    fn png_claiming(w: u32, h: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png[16..20].copy_from_slice(&w.to_be_bytes());
+        png[20..24].copy_from_slice(&h.to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn sniffs_svg_only_when_root_is_svg() {
+        let yes: &[&[u8]] = &[
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            b"\xEF\xBB\xBF  <?xml version='1.0'?>\n<!-- Generator: x -->\n<svg>",
+            b"<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' [ <!ENTITY a 'b>c'> ]>\n<svg\n>",
+            b"<svg:svg xmlns:svg='http://www.w3.org/2000/svg'/>",
+        ];
+        for b in yes {
+            assert_eq!(
+                sniff(b),
+                Some(ImgFormat::Svg),
+                "{}",
+                String::from_utf8_lossy(b)
+            );
+        }
+        assert_eq!(sniff(&gzip(yes[1])), Some(ImgFormat::Svg));
+        let no: &[&[u8]] = &[
+            b"<!DOCTYPE html><html><body><svg></svg></body></html>",
+            b"<svgx>",
+            b"hello <svg>",
+            b"<!-- never closed <svg>",
+        ];
+        for b in no {
+            assert_eq!(sniff(b), None, "{}", String::from_utf8_lossy(b));
+        }
+        assert_eq!(sniff(&gzip(b"plain text")), None);
+    }
+
+    #[test]
+    fn renders_small_svg_upscaled_on_white() {
+        let img = svg(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>\
+             <rect x='0' y='0' width='10' height='10' fill='#f00'/></svg>",
+        )
+        .unwrap();
+        // 小圖放大到長邊 2048
+        assert_eq!(img.dimensions(), (2048, 1024));
+        assert_eq!(img.get_pixel(100, 500).0, [255, 0, 0, 255]);
+        // 沒畫到的地方是白底
+        assert_eq!(img.get_pixel(1900, 500).0, [255, 255, 255, 255]);
+        // svgz 結果相同
+        let z = gzip(
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>\
+              <rect width='10' height='10' fill='#f00'/></svg>",
+        );
+        let img = decode_svg(&z, 64 << 20, 20_000, 80_000_000, ALLOC).unwrap();
+        assert_eq!(img.get_pixel(100, 500).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn huge_svg_canvas_is_capped() {
+        let img = svg("<svg xmlns='http://www.w3.org/2000/svg' width='1000000' height='500000'/>")
+            .unwrap();
+        assert_eq!(img.dimensions(), (8192, 4096));
+        // 像素上限比長邊上限嚴格時，依像素上限縮小
+        let img = decode_svg(
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='4000'/>",
+            1 << 20,
+            20_000,
+            1_000_000,
+            ALLOC,
+        )
+        .unwrap();
+        assert!(img.width() as u64 * img.height() as u64 <= 1_000_000);
+    }
+
+    #[test]
+    fn svg_does_not_read_external_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("red.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&path)
+            .unwrap();
+        let href = path.to_string_lossy().replace('\\', "/");
+        let img = svg(&format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+             width='10' height='10'><image width='10' height='10' xlink:href='{href}'/>\
+             <image width='10' height='10' href='file:///{href}'/></svg>"
+        ))
+        .unwrap();
+        assert_eq!(img.get_pixel(1024, 1024).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn svg_embedded_images_are_checked() {
+        let doc = |png: &[u8]| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+                 <image width='10' height='10' href='data:image/png;base64,{}'/></svg>",
+                base64(png)
+            )
+        };
+        // 正常的內嵌圖片會畫出來
+        let img = svg(&doc(&png_claiming(1, 1))).unwrap();
+        assert_eq!(img.get_pixel(1024, 1024).0, [255, 0, 0, 255]);
+        // 幾十位元組的 PNG 宣告 30000×30000：不解碼，其餘照常繪製
+        let img = svg(&doc(&png_claiming(30_000, 30_000))).unwrap();
+        assert_eq!(img.get_pixel(1024, 1024).0, [255, 255, 255, 255]);
+        // 單張在上限內，但合計超過預算的不解碼
+        let mut many =
+            String::from("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>");
+        let big = base64(&png_claiming(6_000, 6_000)); // 每張 3600 萬像素，第三張超過預算（約 1 億像素）
+        for _ in 0..3 {
+            many.push_str(&format!(
+                "<image width='10' height='10' href='data:image/png;base64,{big}'/>"
+            ));
+        }
+        many.push_str("</svg>");
+        assert!(decode_svg(many.as_bytes(), 64 << 20, 20_000, 80_000_000, ALLOC).is_ok());
+    }
+
+    #[test]
+    fn svgz_bomb_is_rejected() {
+        let mut text = b"<svg xmlns='http://www.w3.org/2000/svg'>".to_vec();
+        text.resize(4 << 20, b' ');
+        let z = gzip(&text);
+        assert!(z.len() < 64 << 10);
+        assert_eq!(
+            decode_svg(&z, 1 << 20, 20_000, 80_000_000, ALLOC).unwrap_err(),
+            SVG_TOO_LARGE
+        );
+        // 未壓縮的也一樣受限
+        assert_eq!(
+            decode_svg(&text, 1 << 20, 20_000, 80_000_000, ALLOC).unwrap_err(),
+            SVG_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn deep_or_layered_svg_is_safe() {
+        // 超過巢狀深度上限：回報錯誤，不會堆疊溢位
+        let deep = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{}{}</svg>",
+            "<g>".repeat(5_000),
+            "</g>".repeat(5_000)
+        );
+        assert!(svg(&deep).is_err());
+        // 200 層各自半透明的群組：每層都要一張圖層，依估計的記憶體自動降低解析度
+        let layered = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{}\
+             <rect width='10' height='10' fill='#00f'/>{}</svg>",
+            "<g opacity='0.99'>".repeat(200),
+            "</g>".repeat(200)
+        );
+        let img = svg(&layered).unwrap();
+        let bytes = img.width() as u64 * img.height() as u64 * 4 * 201;
+        assert!(
+            img.width() < 2048 && bytes <= ALLOC,
+            "{:?}",
+            img.dimensions()
+        );
+        // 自我參照的 <use> 不會無限展開
+        let looped =
+            "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'>\
+                      <g id='a'><use xlink:href='#a'/></g></svg>";
+        let _ = svg(looped);
+    }
+
+    #[test]
+    fn rejects_garbage_svg() {
+        assert!(svg("<svg xmlns='http://www.w3.org/2000/svg'><rect").is_err());
+        assert!(decode_svg(b"<svg>\xFF\xFE</svg>", 1 << 20, 20_000, 80_000_000, ALLOC).is_err());
+        assert!(decode_svg(&[0x1F, 0x8B, 1, 2, 3], 1 << 20, 20_000, 80_000_000, ALLOC).is_err());
     }
 }

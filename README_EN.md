@@ -7,7 +7,7 @@ RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (
 
 ## Features
 
-- Supports JPG, PNG, GIF, BMP, WebP, TIFF, PSD / PSB, AVIF, and JPEG XL images, plus CLIP STUDIO PAINT .clip files (shown through their canvas preview).
+- Supports JPG, PNG, GIF, BMP, WebP, TIFF, PSD / PSB, AVIF, JPEG XL, and SVG / SVGZ images, plus CLIP STUDIO PAINT .clip files (shown through their canvas preview).
 - Supports PDF reading with page-by-page rendering and thumbnail previews.
 - Supports video formats including WebM, FLV, MPG/MPEG, MKV, AVI, WMV, RMVB, MP4, and MOV, using FFmpeg for decoding.
 - Supports folders and ZIP / CBZ, RAR / CBR, and 7z / CB7 archives.
@@ -229,6 +229,7 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - For PSD / PSB, only the merged image Photoshop stores when saving is shown; layers are not processed. Files saved with "Maximize Compatibility" turned off may have no merged image. RGB, Grayscale, CMYK, Indexed, and Bitmap modes are supported; Lab and Multichannel are not.
 - CLIP STUDIO PAINT .clip files show only the canvas preview stored in the file; for large canvases the preview is scaled down (a 6031×6853 canvas has a preview of about a quarter of that size).
 - AVIF and JPEG XL show only the first frame and do not animate; AVIF transparency is not kept. HEIC is not supported.
+- SVG is drawn on a white background at a resolution that suits the screen (long side at least 2048 and at most 8192 pixels), so the original size in Image Info is the drawn size. Animations and scripts in SVG are not run. For safety, external files and URLs referenced by an SVG are not loaded; only images embedded in the file are shown. Text uses the fonts installed on the system.
 - GIF and animated WebP animations are not filtered.
 
 ### PDF

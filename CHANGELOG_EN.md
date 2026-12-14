@@ -5,7 +5,7 @@
 ## [2.3.0] - release date to be set
 
 ### New Features
-- **More image formats**: TIFF (including the CCITT G4 compression common in black-and-white scans), PSD / PSB (merged image), AVIF, JPEG XL, and CLIP STUDIO PAINT .clip files (canvas preview). Formats are detected from the file header, so files with the wrong extension still open.
+- **More image formats**: TIFF (including the CCITT G4 compression common in black-and-white scans), PSD / PSB (merged image), AVIF, JPEG XL, SVG / SVGZ (vector images, drawn at a resolution that suits the screen), and CLIP STUDIO PAINT .clip files (canvas preview). Formats are detected from the file header, so files with the wrong extension still open.
 - **Favorites**:
   - Right-click a folder, image, archive, video, or PDF in the thumbnails, the file list, or the folder tree and choose **Add to Favorites** / **Remove from Favorites**. Works with multiple selection.
   - **View → Favorites** shows the Favorites panel in the sidebar between the folder tree and the file list; its height can be dragged. Click an item to open it; right-click to open its folder or remove it.
