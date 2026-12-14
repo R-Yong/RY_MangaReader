@@ -1,6 +1,6 @@
 # RY MangaReader — BUG 與功能狀態清單
 
-最後更新：2026-12-12。專案慣例與硬性限制見根目錄的 `CLAUDE.md`。
+最後更新：2026-12-14。專案慣例與硬性限制見根目錄的 `CLAUDE.md`。
 
 「已實測」指作者在 Windows 上實際操作確認過；「待驗證」指程式碼已改好，但還沒有人跑過。
 
@@ -77,7 +77,8 @@
 | T-10 | ~~Dependabot 沒有排除 eframe / egui~~ | **已處理（2026-12-12，待驗證）**：`.github/dependabot.yml` 對 `eframe` 與 `egui*` 加入 ignore（major 與 minor，保留 patch）。推上 GitHub 後確認 Dependabot 不再開 0.38 的 PR；已開著的舊 PR 要手動關閉。**作者確認已不再出現（已驗證）** |
 | T-11 | ~~專案根目錄殘留檔案~~ | **已處理（2026-12-12）**：`src/main.rs.bak` 與 `feature.diff` 已移到資源回收桶 |
 | T-12 | README 與實際點擊操作不符 | README 寫「點畫面左／右側翻頁」，實際是左鍵一律下一頁、右鍵一律上一頁。**由作者手動處理，Claude Code 不要動**。2026-12-12 作者確認程式行為正確，依作者指示改為「滑鼠左鍵／右鍵（閱讀時）｜下一頁／上一頁」（中英文），**已處理** |
-| T-13 | 發布前：版本號與文件同步 | 見下方第六節 |
+| T-13 | 發布前：版本號與文件同步 | 見下方第六節。2026-12-14 版本號 2.3.0，CHANGELOG 日期、README 下載檔名與 SHA-256 已更新，授權已核對並完成打包（`release/v2.3.0/`），待推送發布 |
+| T-14 | chrono 已停止維護 | 2026-12-14 更新到 0.4.46（只多了「停止維護」的說明，以及 6～8 月的時區溢位等修正）。RUSTSEC-2026-0543 是 INFO 等級的「unmaintained」通知，沒有修補版本，作者建議改用 jiff 或 time。本專案只在 `format_entry_info` 與圖片資訊視窗格式化日期，另外 `vendor/egui-video` 與它的相依 `timer` 0.2.0 也用到；日後要換掉必須連同 vendor 一起改。Dependabot PR #11（同樣升到 0.4.46）可以關閉 |
 
 ---
 
@@ -92,6 +93,13 @@
 | F-04 | 預覽模式多選 | 已實作（同上）。Ctrl+點選切換、Shift+點選範圍、在空白處按住左鍵拉框選取（靠近上下邊緣會自動捲動）、Ctrl+A 全選、Shift+方向鍵／Home／End 擴大範圍、點空白處取消選取。剪下、複製、刪除都作用在所有選取項目；刪除確認視窗顯示「N 個項目」與前 5 個檔名。空白處（含空資料夾）按右鍵會出現「貼上」 |
 | F-05 | Ctrl+滾輪縮放 | 已實作（同上）。閱讀時 Ctrl+滾輪上放大、下縮小，每格 10%（10%–800%），以游標位置為中心；切換符合視窗／寬度／原始大小時回到 100%；Ctrl+0 還原；下方資訊列顯示百分比。預覽時 Ctrl+滾輪等同拖動縮圖大小滑桿（100–240，每格 10），Ctrl+0 回到預設。egui 內建的 Ctrl+0／Ctrl+± 介面縮放已關閉 |
 | F-06 | 調整介面大小 | 已實作並實測（2026-12-12，作者也已實測）。「佈景主題」選單最下方（分隔線之後）的「調整介面大小」子選單：拉桿（50%–300%，每格 10%，放開才套用，避免邊拖邊縮放造成跳動），下方一排「縮小｜重設｜放大」按鈕。快速鍵 Ctrl+Shift+加號放大、Ctrl+Shift+減號縮小，重設不設快速鍵（作者決定；Ctrl+Shift+0 在 Windows 常被輸入法佔用）。倍率保存在 `State` 的 `ui_zoom` |
+| F-07 | 更多圖片格式 | 已實作（2026-12-14，分支 `feature/viewer-extras`，已提交於本機，未推送；作者依測試流程測過，未發現問題）。TIFF（image 套件的 tiff 功能，含 CCITT G4）、PSD／PSB（自寫的合成圖解碼器 `src/formats.rs`，先讀檔頭檢查尺寸上限再配置記憶體；上限與其他圖片相同：單邊 20000 px、總像素 8000 萬，另外輸出（寬×高×4）不得超過 `MAX_DECODE_ALLOC` 384 MiB。各色版逐列解開直接寫進輸出，不暫存整個色版，所以 8000 萬像素的 16 位元 CMYK 也只佔約 320 MB；RGB／灰階／CMYK／索引色／點陣圖，8／16 位元，未壓縮與 RLE）、AVIF（用現有 FFmpeg 的 dav1d 解，不另加 AV1 解碼器；不保留透明度）、JPEG XL（jxl-oxide，配置追蹤器限制記憶體）、CLIP STUDIO PAINT .clip（rusqlite＋內建 SQLite，唯讀開啟檔案內的 SQLite，取 CanvasPreview 中最大的預覽圖）。格式一律依檔頭判斷（`formats::sniff`）。HEIC 不支援（專利疑慮）。**實測**：Pillow 產生的 TIFF（LZW、JPEG、G4、RGBA）與 AVIF 在程式中正常顯示、縮圖正常；PSD、CLIP 以作者的實際檔案測試（2026-12-14）：3 個 PSD（33～288 MB）、6 個 CLIP（0.4～91 MB）全部能顯示。288 MB 的 PSD 原本因超過 `MAX_ENTRY_BYTES`（256 MiB）顯示「檔案太大」，改為磁碟上的 PSD 只讀合成圖（跳過影像資源與圖層區）、.clip 只讀 SQLite 區塊（跳過圖層的 Exta 區塊）後，實際讀取量 288 MB→49 MB、91 MB→11 MB，解碼 0.2 秒內，開啟後程式約 211 MB；上限不必放寬，仍套用在實際讀進來的部分。壓縮檔內的 PSD／CLIP 仍整個讀取，超過 256 MiB 會略過。CLIP 預覽圖在大畫布上會縮小（6031×6853 的畫布預覽只有 1507×1713）；JPEG XL 沒有編碼器可產生樣本，**待確認** |
+| F-08 | 我的最愛 | 已實作（同上）。縮圖、檔案清單（可多選）、樹狀資料夾的右鍵選單「加入我的最愛／從我的最愛移除」；「檢視 → 我的最愛」在樹狀資料夾與檔案清單中間顯示面板，高度可拖曳並保存；點選開啟（資料夾瀏覽、壓縮檔／PDF 接續進度、圖片開所在資料夾並停在該圖、影片播放）；面板右鍵「開啟／開啟所在資料夾／從我的最愛移除」；找不到的項目以刪除線灰字顯示、不自動移除（每 5 秒重新檢查）。最多 1000 項，存在 state.txt 的 `favorite` 行。在面板點選（左鍵或右鍵）項目後面板取得焦點，此時 `Delete` 只從清單移除、絕不刪除檔案；在面板以外按下滑鼠或隱藏面板就失去焦點，`Delete` 回到原本的刪除檔案（作者決定，2026-12-14）。**實測（Claude Code）**：縮圖右鍵加入 AVIF、面板點選開啟、面板右鍵移除、樹狀資料夾右鍵加入與移除資料夾都正常；英文、日文選單不斷行 |
+| F-09 | 明度調整 | 已實作（同上）。濾鏡面板新增亮度、對比（-100～100）、Gamma（0.20～5.00）、自動色階（略過透明像素，兩端各裁 0.5%），以查表方式套用，只改 RGB；可與縮放分開啟用。與縮放濾鏡一樣不套用到動畫與 PDF。有單元測試；**GUI 未逐項實測** |
+| F-10 | 放大鏡設定 | 已實作（同上）。「檢視 → 放大鏡設定…」兩個拉桿：倍率 1.5×～8×（每格 0.5）、大小 100～600 px（方形），有「重設」，設定保存。**GUI 未實測** |
+| F-11 | 圖片資訊 | 已實作（同上）。「檢視 → 圖片資訊」浮動視窗：閱讀時顯示名稱、位置、頁碼、格式、原始尺寸、檔案大小、顯示尺寸、畫格數（雙頁並排時兩頁都列出，依閱讀順序，以分隔線隔開；2026-12-14 作者回報原本只列第一頁後修正）；影片顯示長度；瀏覽時顯示選取項目的大小與修改日期。不做 EXIF 自動轉向（作者決定不做圖片旋轉）。**實測（Claude Code）**：AVIF 顯示格式 AVIF、原始 640×480、顯示 480×360（濾鏡 75%） |
+| F-12 | 樹狀資料夾跟隨目前位置 | 已實作（同上）。開啟檔案或切換資料夾時自動展開到目前位置並捲動到中央，不自動收合（同 Windows 檔案總管）；在樹狀資料夾上點選造成的切換不捲動；10 秒內到不了就放棄。「檢視 → 樹狀資料夾跟隨目前位置」可關閉（預設開）；樹狀資料夾右鍵「全部收合」。**實測（Claude Code）**：以資料夾參數啟動時樹狀資料夾展開並標示該資料夾 |
+| F-13 | SVG / SVGZ | 已實作（2026-12-14，同上分支，已提交於本機，未推送）。usvg 解析＋resvg 繪製（MIT／Apache-2.0；tiny-skia 為 BSD-3-Clause），`formats::decode_svg`。偵測：跳過 BOM、`<?xml?>`、註解、DOCTYPE 後的根元素必須是 `<svg`（內嵌 SVG 的 HTML 不算）；svgz 只解開開頭 16 KiB 判斷。繪製尺寸：長邊放大到至少 2048、最多 8192 px，並受單邊 20000／總像素 8000 萬限制；依巢狀圖層（透明度、遮罩、裁切、濾鏡、圖樣、巢狀 SVG）最深層數估計記憶體，超過 `MAX_DECODE_ALLOC` 就降低解析度。白色底色。**安全**：不讀外部檔案與網址（usvg 預設會依路徑讀本機檔案，已關閉）；內嵌點陣圖先讀檔頭尺寸，單張受像素上限、合計受 `MAX_DECODE_ALLOC`/4 像素預算限制；svgz 自己解壓縮（不開 usvg 的 svgz 功能），原檔或解壓縮後超過 `MAX_SVG_TEXT_BYTES`（64 MiB）就略過；巢狀深度上限 256（usvg 預設 1024）；在 64 MiB 堆疊的獨立執行緒解析與繪製，避免深層巢狀造成堆疊溢位（溢位無法以 catch_unwind 攔截）。XML 實體展開與 `<use>` 展開由 roxmltree／usvg 限制（實體 10 層、每次 255 個參照；元素總數 100 萬）。系統字型第一次遇到文字時載入一次（mmap）。Windows 版多 30 個套件，皆在 `deny.toml` 允許清單內。**測試**：8 個單元測試（偵測、放大與白底、尺寸上限、不讀外部檔案〔已以改回預設讀檔驗證測試會失敗〕、內嵌圖片宣告巨大尺寸、svgz 壓縮炸彈、5000 層巢狀與 200 層半透明群組、損毀檔） |
 
 ### F-02 目前的範圍限制（刻意，不是 BUG）
 
@@ -152,11 +160,22 @@
 
 ---
 
-## 六、發布前最後一步（2.2.0 已完成）
+## 六、發布前最後一步（2.3.0 已打包，待發布）
 
 這一項刻意排在所有 BUG 與功能之後，避免中途反覆調整版本號。
 
-**版本號：2.2.0**（2026-12-12 已改，因為新增濾鏡等功能）
+**版本號：2.3.0**（2026-12-14 已改，因為新增我的最愛、更多圖片格式等功能）
+
+2.3.0 需要同步的位置：
+1. ~~`Cargo.toml` 的 `version`~~ 已改為 2.3.0，`Cargo.lock` 同步
+2. ~~`CHANGELOG.md`、`CHANGELOG_EN.md`~~ 已新增 2.3.0 區段，日期 2026-12-14（只寫對外的新功能與 chrono 更新；本輪新功能的修正、單選圓點改藍色不寫）
+3. ~~`README.md`、`README_EN.md` 的下載檔名與 SHA-256~~ 已填入 `RY_MangaReader-v2.3.0-windows-x64.zip` 與打包後的 SHA-256（2026-12-14）
+4. ~~README 功能說明~~ 已更新（新圖片格式、我的最愛、明度調整、放大鏡設定、圖片資訊、樹狀資料夾跟隨、限制說明）
+5. ~~新套件的授權文件~~ 已處理：`THIRD_PARTY_NOTICES.md` 相依清單與 SQLite 一節、`docs/LICENSE_STATUS.md` 套件數（564）、`docs/SBOM.spdx.json`（439 個套件）；授權原文放進本機 `release/license-staging/licenses/`
+6. ~~授權核對與打包~~ 2026-12-14 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.3.0.txt`）：Windows 版每個套件都有授權原文，補上 zerocopy-derive，新增 SQLite 公眾領域聲明，chrono-0.4.45 與 crunchy 移出發布包；FFmpeg 仍為 LGPL 2.1-or-later（GPL／version3／nonfree 皆為 0），exe 只匯入 Windows 系統 DLL 與 VC++ 執行階段。`package-windows.ps1` 與 `tools/make-release-windows.ps1` 已執行，成品在本機 `release/v2.3.0/`（ZIP、沿用 2.2.0 的 FFmpeg 原始碼包〔FFmpeg 組態未變〕、`SHA256SUMS.txt`、`RELEASE_NOTES.md`），校驗碼已核對
+7. 發布：**待作者測試後推送**。推送、合併 PR、打標籤 `2.3.0`、建立 GitHub Release 並上傳 `release/v2.3.0/` 的三個檔案
+
+<details><summary>2.2.0 的紀錄</summary>
 
 2.2.0 需要同步的位置：
 1. ~~`Cargo.toml` 的 `version`~~ 已改為 2.2.0，`Cargo.lock` 同步
@@ -166,6 +185,8 @@
 5. ~~`fast_image_resize`（MIT OR Apache-2.0）的授權文件~~ 已處理：授權原文放進本機 `release/license-staging/licenses/rust-crates/registry-originals/fast_image_resize-6.2.0/`，`THIRD_PARTY_NOTICES.md` 相依清單、`docs/LICENSE_STATUS.md` 套件數已更新，`docs/SBOM.spdx.json` 以 2.2.0 重新產生
 6. ~~授權核對與打包~~ 2026-12-13 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.2.0.txt`）：2.1.0 之後只新增 fast_image_resize（MIT OR Apache-2.0），它用到的 12 個套件授權原文都已在授權資料夾；FFmpeg 組態佐證與 2.1.0 完全相同（LGPL）；`cargo audit` 無漏洞。已執行 `package-windows.ps1` 與 `tools/make-release-windows.ps1`，發布資產在本機 `release/v2.2.0/`（ZIP、沿用 2.1.0 的 FFmpeg 原始碼包、`SHA256SUMS.txt`、`RELEASE_NOTES.md`）。
 7. ~~發布~~ 2026-12-13 已發布：PR #9 合併（CI 的 fmt、clippy、audit、deny 全部通過），標籤 `2.2.0` 指向 `a02526e`，GitHub Release「RY MangaReader 2.2.0」附上 Windows ZIP、FFmpeg 原始碼包與 `SHA256SUMS.txt`，上傳後的 SHA-256 與本機一致
+
+</details>
 
 <details><summary>2.1.0 的紀錄</summary>
 
