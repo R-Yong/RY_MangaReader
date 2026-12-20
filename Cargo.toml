@@ -31,7 +31,7 @@ ffmpeg-the-third = { version = "2.0.1", features = ["static"] }
 # egui-video 底層的 SDL2 改成「從原始碼編譯 + 靜態連結」，不再需要 SDL2.dll
 # （這裡只是追加 feature，Cargo 會把它和 egui-video 的依賴合併）
 sdl2 = { version = "0.39", features = ["bundled", "static-link"] }
-sevenz-rust2 = { version = "0.27", default-features = false }
+sevenz-rust2 = { version = "0.28", default-features = false }
 unrar = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 tempfile = "3"
