@@ -2,10 +2,10 @@
  "spdxVersion": "SPDX-2.3",
  "dataLicense": "CC0-1.0",
  "SPDXID": "SPDXRef-DOCUMENT",
- "name": "RY MangaReader 2.3.0 SBOM",
- "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.3.0-f372d3a7f6a4bcd3",
+ "name": "RY MangaReader 2.3.1 SBOM",
+ "documentNamespace": "https://example.invalid/spdx/ry-mangareader-2.3.1-4e5d964e81f02d34",
  "creationInfo": {
-  "created": "2026-12-14T06:08:44Z",
+  "created": "2026-12-23T08:11:18Z",
   "creators": [
    "Tool: tools_gen_sbom.py (generated from Cargo.lock)"
   ],
@@ -19,7 +19,7 @@
   }
  ],
  "documentDescribes": [
-  "SPDXRef-Package-ry-mangareader-2.3.0"
+  "SPDXRef-Package-ry-mangareader-2.3.1"
  ],
  "packages": [
   {
@@ -4289,10 +4289,10 @@
    ]
   },
   {
-   "SPDXID": "SPDXRef-Package-lzma-rust2-0.26.0",
+   "SPDXID": "SPDXRef-Package-lzma-rust2-0.27.0",
    "name": "lzma-rust2",
-   "versionInfo": "0.26.0",
-   "downloadLocation": "https://crates.io/api/v1/crates/lzma-rust2/0.26.0/download",
+   "versionInfo": "0.27.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/lzma-rust2/0.27.0/download",
    "filesAnalyzed": false,
    "licenseConcluded": "NOASSERTION",
    "licenseDeclared": "NOASSERTION",
@@ -4301,13 +4301,13 @@
     {
      "referenceCategory": "PACKAGE-MANAGER",
      "referenceType": "purl",
-     "referenceLocator": "pkg:cargo/lzma-rust2@0.26.0"
+     "referenceLocator": "pkg:cargo/lzma-rust2@0.27.0"
     }
    ],
    "checksums": [
     {
      "algorithm": "SHA256",
-     "checksumValue": "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
+     "checksumValue": "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
     }
    ]
   },
@@ -6497,9 +6497,9 @@
    ]
   },
   {
-   "SPDXID": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "SPDXID": "SPDXRef-Package-ry-mangareader-2.3.1",
    "name": "ry-mangareader",
-   "versionInfo": "2.3.0",
+   "versionInfo": "2.3.1",
    "downloadLocation": "NOASSERTION",
    "filesAnalyzed": false,
    "licenseConcluded": "NOASSERTION",
@@ -6509,7 +6509,7 @@
     {
      "referenceCategory": "PACKAGE-MANAGER",
      "referenceType": "purl",
-     "referenceLocator": "pkg:cargo/ry-mangareader@2.3.0"
+     "referenceLocator": "pkg:cargo/ry-mangareader@2.3.1"
     }
    ]
   },
@@ -6744,10 +6744,10 @@
    ]
   },
   {
-   "SPDXID": "SPDXRef-Package-sevenz-rust2-0.27.0",
+   "SPDXID": "SPDXRef-Package-sevenz-rust2-0.30.0",
    "name": "sevenz-rust2",
-   "versionInfo": "0.27.0",
-   "downloadLocation": "https://crates.io/api/v1/crates/sevenz-rust2/0.27.0/download",
+   "versionInfo": "0.30.0",
+   "downloadLocation": "https://crates.io/api/v1/crates/sevenz-rust2/0.30.0/download",
    "filesAnalyzed": false,
    "licenseConcluded": "NOASSERTION",
    "licenseDeclared": "NOASSERTION",
@@ -6756,13 +6756,13 @@
     {
      "referenceCategory": "PACKAGE-MANAGER",
      "referenceType": "purl",
-     "referenceLocator": "pkg:cargo/sevenz-rust2@0.27.0"
+     "referenceLocator": "pkg:cargo/sevenz-rust2@0.30.0"
     }
    ],
    "checksums": [
     {
      "algorithm": "SHA256",
-     "checksumValue": "2e668242e054ba8b7360918104c30c6685bdedf847909a784cf267d002f40a6a"
+     "checksumValue": "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
     }
    ]
   },
@@ -7756,10 +7756,10 @@
    ]
   },
   {
-   "SPDXID": "SPDXRef-Package-trash-5.4.0",
+   "SPDXID": "SPDXRef-Package-trash-5.4.2",
    "name": "trash",
-   "versionInfo": "5.4.0",
-   "downloadLocation": "https://crates.io/api/v1/crates/trash/5.4.0/download",
+   "versionInfo": "5.4.2",
+   "downloadLocation": "https://crates.io/api/v1/crates/trash/5.4.2/download",
    "filesAnalyzed": false,
    "licenseConcluded": "NOASSERTION",
    "licenseDeclared": "NOASSERTION",
@@ -7768,13 +7768,13 @@
     {
      "referenceCategory": "PACKAGE-MANAGER",
      "referenceType": "purl",
-     "referenceLocator": "pkg:cargo/trash@5.4.0"
+     "referenceLocator": "pkg:cargo/trash@5.4.2"
     }
    ],
    "checksums": [
     {
      "algorithm": "SHA256",
-     "checksumValue": "7363f9516b65bd2e855f4e6c3338b1a98efc2773c25349c958908897e1170ded"
+     "checksumValue": "9e1720ba5e47e99caccf9c4ffa27fff6721ef3739be724bca9f1cff22e6a4e79"
     }
    ]
   },
@@ -13837,107 +13837,107 @@
    "relatedSpdxElement": "SPDXRef-Package-windows-sys-0.61.2"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-chrono-0.4.46"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-eframe-0.29.1"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-egui-video-0.9.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-encoding-rs-0.8.44"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-fast-image-resize-6.2.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-ffmpeg-the-third-2.0.1-ffmpeg-7.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-flate2-1.1.11"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-hayro-0.9.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-image-0.25.10"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-jxl-oxide-0.12.6"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-resvg-0.51.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-rfd-0.18.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-rusqlite-0.44.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-sdl2-0.39.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-sevenz-rust2-0.27.0"
+   "relatedSpdxElement": "SPDXRef-Package-sevenz-rust2-0.30.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-tempfile-3.27.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-trash-5.4.0"
+   "relatedSpdxElement": "SPDXRef-Package-trash-5.4.2"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-unrar-0.5.8"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-windows-sys-0.61.2"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-winresource-0.1.34"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-zip-9.9.0"
   },
@@ -14012,22 +14012,22 @@
    "relatedSpdxElement": "SPDXRef-Package-serde-core-1.0.230"
   },
   {
-   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.27.0",
+   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.30.0",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-crc32fast-1.5.6"
   },
   {
-   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.27.0",
+   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.30.0",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-js-sys-0.3.107"
   },
   {
-   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.27.0",
+   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.30.0",
    "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-lzma-rust2-0.26.0"
+   "relatedSpdxElement": "SPDXRef-Package-lzma-rust2-0.27.0"
   },
   {
-   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.27.0",
+   "spdxElementId": "SPDXRef-Package-sevenz-rust2-0.30.0",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-wasm-bindgen-0.2.130"
   },
@@ -14622,44 +14622,24 @@
    "relatedSpdxElement": "SPDXRef-Package-once-cell-1.21.4"
   },
   {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
+   "spdxElementId": "SPDXRef-Package-trash-5.4.2",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-log-0.4.35"
   },
   {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
+   "spdxElementId": "SPDXRef-Package-trash-5.4.2",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-objc2-0.6.5"
   },
   {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
+   "spdxElementId": "SPDXRef-Package-trash-5.4.2",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-objc2-foundation-0.3.2"
   },
   {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
-   "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-once-cell-1.21.4"
-  },
-  {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
-   "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-percent-encoding-2.3.2"
-  },
-  {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
-   "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-scopeguard-1.2.0"
-  },
-  {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
+   "spdxElementId": "SPDXRef-Package-trash-5.4.2",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-windows-0.62.2"
-  },
-  {
-   "spdxElementId": "SPDXRef-Package-trash-5.4.0",
-   "relationshipType": "DEPENDS_ON",
-   "relatedSpdxElement": "SPDXRef-Package-windows-core-0.62.2"
   },
   {
    "spdxElementId": "SPDXRef-Package-unrar-0.5.8",
@@ -15997,22 +15977,22 @@
    "relatedSpdxElement": "SPDXRef-Package-zune-core-0.5.4"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-ffmpeg"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-dav1d"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-unrar-source"
   },
   {
-   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.0",
+   "spdxElementId": "SPDXRef-Package-ry-mangareader-2.3.1",
    "relationshipType": "DEPENDS_ON",
    "relatedSpdxElement": "SPDXRef-Package-SDL2"
   }

@@ -43,9 +43,9 @@ as declared by their package manifests.
 - glutin_egl_sys 0.7.1
 - glutin_wgl_sys 0.6.1
 - khronos_api 3.1.0
-- lzma-rust2 0.26.0
+- lzma-rust2 0.27.0
 - owned_ttf_parser 0.25.1
-- sevenz-rust2 0.27.0
+- sevenz-rust2 0.30.0
 - winit 0.30.13
 - zopfli 0.8.4
 
