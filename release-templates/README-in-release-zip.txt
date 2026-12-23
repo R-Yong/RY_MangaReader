@@ -1,4 +1,4 @@
-RY MangaReader v2.1.0 — Windows x64
+RY MangaReader v2.3.1 — Windows x64
 ==================================
 
 Run RY_MangaReader.exe. If Windows reports a missing VCRUNTIME140.dll, install the Microsoft Visual C++ Redistributable (x64):
