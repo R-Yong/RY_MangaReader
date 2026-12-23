@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [2.3.1] - Unreleased
+## [2.3.1] - 2026-12-23
 
 ### Changes
 - Updated the 7z library sevenz-rust2 to 0.30.0: the memory limit now also covers header parsing, so malicious or damaged 7z files are rejected earlier.

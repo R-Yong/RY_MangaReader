@@ -170,11 +170,12 @@
 
 2.3.1 需要同步的位置：
 1. ~~`Cargo.toml` 的 `version`~~ 已改為 2.3.1，`Cargo.lock` 同步
-2. `CHANGELOG.md`、`CHANGELOG_EN.md`：已新增 2.3.1 區段，發布時把「未發布／Unreleased」改成日期
-3. `README.md`、`README_EN.md` 的下載檔名與 SHA-256：仍是 2.3.0，打包後再改
-4. ~~`THIRD_PARTY_NOTICES.md`、`docs/SBOM.spdx.json`~~ 已更新（套件數不變）；sevenz-rust2 0.30.0 與 lzma-rust2 0.27.0 的授權仍是 Apache-2.0，LICENSE 內容與舊版相同
-5. 本機 `release/license-staging/` 的這兩個套件資料夾仍是舊版號，打包前要更新並重新核對授權
-6. 打包與發布：尚未進行
+2. ~~`CHANGELOG.md`、`CHANGELOG_EN.md`~~ 已新增 2.3.1 區段，日期 2026-12-23
+3. ~~`README.md`、`README_EN.md` 的下載檔名與 SHA-256~~ 已填入 `RY_MangaReader-v2.3.1-windows-x64.zip` 與打包後的 SHA-256。ZIP 內的 README 無法寫自己的校驗碼，改為請讀者看 Release 頁面的 `SHA256SUMS.txt`（2.3.0 的 ZIP 內 README 仍是 2.2.0 的檔名與校驗碼）
+4. ~~`THIRD_PARTY_NOTICES.md`、`docs/SBOM.spdx.json`~~ 已更新（套件數不變）
+5. ~~授權核對與打包~~ 2026-12-23 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.3.1.txt`）：sevenz-rust2 0.30.0 與 lzma-rust2 0.27.0 仍是 Apache-2.0；補上 rfd 0.18.0（MIT）的授權原文（2.3.0 的發布包缺這份，資料夾是空的）；FFmpeg 組態與 2.3.0 完全相同，exe 匯入的 DLL 也相同。成品在本機 `release/v2.3.1/`
+6. ~~`release-templates/` 的版本號~~ ZIP 內說明檔與 `FFMPEG_SOURCE_OFFER.md` 原本停在 v2.1.0，已改為 v2.3.1；**每次發布都要改**
+7. 發布：版本文件的 PR 合併後，以標籤 `2.3.1` 發布 GitHub Release
 
 ### 2.3.0 的紀錄
 

@@ -4,9 +4,9 @@ This file describes the intended source location for a Windows release. It is no
 
 ## Windows x64 release
 
-RY MangaReader v2.1.0 for Windows x64 uses FFmpeg 7.1.5 (upstream tag `n7.1.5`), licensed under GNU LGPL 2.1-or-later, statically linked using vcpkg triplet `x64-windows-static-md`. FFmpeg is configured with `--enable-libdav1d` and statically links dav1d 1.5.1 (BSD-2-Clause) for AV1 decoding.
+RY MangaReader v2.3.1 for Windows x64 uses FFmpeg 7.1.5 (upstream tag `n7.1.5`), licensed under GNU LGPL 2.1-or-later, statically linked using vcpkg triplet `x64-windows-static-md`. FFmpeg is configured with `--enable-libdav1d` and statically links dav1d 1.5.1 (BSD-2-Clause) for AV1 decoding.
 
-- Matching source bundle: attached to the GitHub Release page for this exact application version (v2.1.0). No other download URL is asserted here.
+- Matching source bundle: attached to the GitHub Release page for this exact application version (v2.3.1). No other download URL is asserted here.
 - Bundle filename: `ffmpeg-7.1.5-source-for-RY_MangaReader.zip`
 - If the bundle is not attached to that release, the corresponding source materials have not yet been published.
 - Build and license evidence (`ffmpeg-license-evidence.txt`, `ffmpeg-config-evidence.txt`) are included in this ZIP.
