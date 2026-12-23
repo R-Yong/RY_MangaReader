@@ -2,6 +2,12 @@
 
 # Changelog
 
+## [2.3.1] - Unreleased
+
+### Changes
+- Updated the 7z library sevenz-rust2 to 0.30.0: the memory limit now also covers header parsing, so malicious or damaged 7z files are rejected earlier.
+- Updated trash, the library that moves files to the Trash on macOS, to 5.4.2.
+
 ## [2.3.0] - 2026-12-14
 
 ### New Features
