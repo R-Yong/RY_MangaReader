@@ -1,14 +1,15 @@
 [繁體中文](README.md) | [English](README_EN.md)
 # RY MangaReader
 
-A comic, image, PDF, and video reader for Windows x64, written in Rust with egui.
+A comic, image, PDF, video, and text document reader for Windows x64, written in Rust with egui.
 
-RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) and SDL2 are statically linked. See the [License](#license) section and `THIRD_PARTY_NOTICES.md` for third-party license information.
+RY MangaReader supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives, as well as text documents: TXT, Markdown (MD), Word (DOCX, DOC), and ODT, with automatic encoding detection. FFmpeg (LGPL build) and SDL2 are statically linked. See the [License](#license) section and `THIRD_PARTY_NOTICES.md` for third-party license information.
 
 ## Features
 
 - Supports JPG, PNG, GIF, BMP, WebP, TIFF, PSD / PSB, AVIF, JPEG XL, and SVG / SVGZ images, plus CLIP STUDIO PAINT .clip files (shown through their canvas preview).
 - Supports PDF reading with page-by-page rendering and thumbnail previews.
+- Supports text documents: TXT, LOG, Markdown (MD, shown with formatting), Word (DOCX, DOCM, DOC), and ODT. Encodings such as UTF-8, UTF-16, Big5, GBK, Shift-JIS, and EUC-KR are detected automatically and can also be chosen manually.
 - Supports video formats including WebM, FLV, MPG/MPEG, MKV, AVI, WMV, RMVB, MP4, and MOV, using FFmpeg for decoding.
 - Supports folders and ZIP / CBZ, RAR / CBR, and 7z / CB7 archives.
 - Chinese and Japanese filenames inside ZIP archives are decoded automatically (Big5, GBK, or Shift-JIS), so older archives no longer show garbled names.
@@ -44,15 +45,15 @@ Go to the GitHub Releases page and download the latest version.
 
 **Windows x64**
 
-1. Download `RY_MangaReader-v2.3.1-windows-x64.zip`.
+1. Download `RY_MangaReader-v2.4.0-windows-x64.zip`.
 2. Extract the ZIP archive.
 3. Run `RY_MangaReader.exe`.
 
 The Microsoft Visual C++ Redistributable (x64) is required. If the application reports that `VCRUNTIME140.dll` is missing, install the redistributable first.
 
-RY_MangaReader-v2.3.1-windows-x64.zip
+RY_MangaReader-v2.4.0-windows-x64.zip
 
-SHA-256: 42345339f79f1afb32089424c2cbc926cf0e626a86098c93df5042a93c13df86
+SHA-256: cbdbc15eaeabc6f7c97c19803d9adaaf600f38e7246c41fb0b4c42e2d1711ef1
 
 ## User Interface
 
@@ -129,6 +130,14 @@ Check **View → Filter** to show the filter panel in the sidebar below the file
 
 **Theme → Interface Size** adjusts the size of the whole interface (menus, text, buttons) with a slider or the Smaller / Reset / Larger buttons, from 50% to 300%. The setting is saved.
 
+### Reading Text Documents
+
+- Select a TXT, MD, DOCX, DOC, or ODT file to open it. The content scrolls continuously.
+- The status bar shows the encoding, text size, and reading progress. The encoding of plain text and Markdown files is detected automatically; if the text is garbled, pick the right one from the **Encoding** menu.
+- Drag with the left mouse button to select text, and press `Ctrl + C` to copy it.
+- Web links open in the system browser (http, https, and mailto only). Links inside the document scroll to their target.
+- The reading position is remembered, so the document reopens where you left off.
+
 ## Controls
 
 | Key / Action | Function |
@@ -168,6 +177,15 @@ Check **View → Filter** to show the filter panel in the sidebar below the file
 | `P` | After opening an image, archive, or folder: start / pause / resume forward slideshow. If reverse playback is active, pressing `P` switches to forward playback |
 | `Ctrl + P` | Start / pause / resume reverse slideshow. If forward playback is active, pressing `Ctrl + P` switches to reverse playback |
 | `Ctrl + ←` / `Ctrl + →` | Switch to the previous / next file, folder, or video. Holding the keys does not repeatedly skip items |
+
+### Text Document Controls
+
+- `↑` / `↓`: scroll a few lines. The mouse wheel also scrolls.
+- `←` / `→`, `PageUp` / `PageDown`, Space: previous / next page.
+- `Home` / `End`: start / end of the document.
+- `Ctrl + mouse wheel`: change the text size (50%–400%); `Ctrl + 0` resets it to 100%.
+- `Ctrl + ←` / `Ctrl + →`: previous / next document in the same folder.
+- `Delete`: delete the current document (a confirmation prompt appears first; it goes to the Recycle Bin).
 
 ### Video Playback Controls
 
@@ -241,6 +259,16 @@ Sorting is applied consistently to the left-side file list, thumbnails, and page
 - PDFs are not filtered.
 - Maximum number of pages: 20,000.
 - Pages are rendered in the background, with a maximum width or height of 4096 pixels.
+
+### Text Documents
+
+- The older Word format (.doc, 97–2003) shows text only, without formatting or images; table cells are separated by tabs. Word 95 and earlier, password-protected files, and RTF are not supported.
+- Word and ODT files are laid out again for reading. Pages, headers and footers, fonts, text colors, and columns are not kept.
+- Very short files without an encoding mark (for example, a Big5 file with only a few characters) may be detected incorrectly; choose the encoding manually.
+- Markdown images are read only from local files given by a relative path. Web images are not downloaded, and HTML and scripts are not run.
+- Right-to-left text such as Arabic and Hebrew, and scripts that need shaping such as Hindi, are decoded correctly but not laid out correctly.
+- Plain text files are limited to 32 MiB; Word and ODT files are limited to 256 MiB.
+- Thumbnail browsing shows only the file type, not the content. Text documents inside archives are not shown.
 
 ### Video
 

@@ -2,6 +2,19 @@
 
 # Changelog
 
+## [2.4.0] - 2026-12-30
+
+### New Features
+- **Text document reading**: open TXT, LOG, Markdown (MD), Word (DOCX, DOCM, DOC), and ODT files directly.
+  - Markdown is shown with its formatting: headings, bold, italic, strikethrough, lists, check boxes, quotes, code, tables, images, links, and footnotes.
+  - Word (DOCX) and ODT show headings, text styles, numbering and bullets, tables, images, links, and footnotes. The older DOC format shows text only.
+  - Text encoding is detected automatically: UTF-8, UTF-16, UTF-32, Big5, GBK / GB18030, Shift-JIS, EUC-JP, EUC-KR, and more. If the guess is wrong, choose the encoding from the status bar.
+  - Characters missing from the main font (Simplified Chinese, Korean, Thai, symbols, and so on) are shown with other system fonts.
+  - `Ctrl + mouse wheel` changes the text size (50%–400%), text can be selected and copied, the reading position is remembered, and `Ctrl + ←` / `Ctrl + →` switches to the previous / next document in the folder.
+
+### Changes
+- Updated the ZIP library zip to 9.10.1.
+
 ## [2.3.1] - 2026-12-23
 
 ### Changes

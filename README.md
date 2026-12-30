@@ -1,16 +1,19 @@
 [繁體中文](README.md) | [English](README_EN.md)
 # RY MangaReader
 
-致敬MangaMeeyaCE，透過生成式AI以Rust語言及egui製作，用來看圖、壓縮檔及影片的閱讀器
+致敬MangaMeeyaCE，透過生成式AI以Rust語言及egui製作，用來看圖、壓縮檔、影片及文字文件的閱讀器
 
-**RY MangaReader** is a comic, image, PDF, and video reader for Windows x64, written in Rust with egui.
+支援資料夾、ZIP / RAR / 7z 壓縮檔、PDF、影片，以及 TXT、Markdown（MD）、Word（DOCX、DOC）、ODT 等文字文件，自動判斷文字編碼。
 
-It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) and SDL2 are statically linked. See the [License](#license) section and `THIRD_PARTY_NOTICES.md` for third-party licenses.
+**RY MangaReader** is a comic, image, PDF, video, and text document reader for Windows x64, written in Rust with egui.
+
+It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives, as well as text documents: TXT, Markdown (MD), Word (DOCX, DOC), and ODT, with automatic encoding detection. FFmpeg (LGPL build) and SDL2 are statically linked. See the [License](#license) section and `THIRD_PARTY_NOTICES.md` for third-party licenses.
 
 ## 功能特色
 
 - 支援 JPG、PNG、GIF、BMP、WebP、TIFF、PSD / PSB、AVIF、JPEG XL、SVG / SVGZ 圖片，以及 CLIP STUDIO PAINT 的 .clip 檔（顯示畫布預覽圖）。
 - 支援 PDF 閱讀，逐頁繪製並提供縮圖預覽。
+- 支援文字文件：TXT、LOG、Markdown（MD，依格式顯示）、Word（DOCX、DOCM、DOC）、ODT。自動判斷 UTF-8、UTF-16、Big5、GBK、Shift-JIS、EUC-KR 等編碼，也可手動選擇。
 - 支援 WebM、FLV、MPG/MPEG、MKV、AVI、WMV、RMVB、MP4、MOV 等影片格式（使用 FFmpeg 解碼）。
 - 支援資料夾、ZIP / CBZ、RAR / CBR、7z / CB7。
 - ZIP 內的中文、日文檔名會自動判斷編碼（Big5、GBK、Shift-JIS），舊式壓縮檔不再亂碼。
@@ -46,15 +49,15 @@ It supports folders, ZIP/CBZ, RAR/CBR, and 7z/CB7 archives. FFmpeg (LGPL build) 
 
 **Windows x64**
 
-1. 下載 `RY_MangaReader-v2.3.1-windows-x64.zip`。
+1. 下載 `RY_MangaReader-v2.4.0-windows-x64.zip`。
 2. 解壓縮 ZIP 檔案。
 3. 執行 `RY_MangaReader.exe`。
 
 需要安裝 Microsoft Visual C++ 可轉散布套件（x64）。如果開啟時提示缺少 `VCRUNTIME140.dll`，請先安裝該套件。
 
-RY_MangaReader-v2.3.1-windows-x64.zip
+RY_MangaReader-v2.4.0-windows-x64.zip
 
-SHA-256: 42345339f79f1afb32089424c2cbc926cf0e626a86098c93df5042a93c13df86
+SHA-256: cbdbc15eaeabc6f7c97c19803d9adaaf600f38e7246c41fb0b4c42e2d1711ef1
 
 ## 畫面介紹
 
@@ -131,6 +134,14 @@ SHA-256: 42345339f79f1afb32089424c2cbc926cf0e626a86098c93df5042a93c13df86
 
 「佈景主題」選單最下方的「調整介面大小」可用拉桿或「縮小／重設／放大」按鈕調整整個介面（選單、文字、按鈕）的大小，範圍 50%–300%，設定會保存。
 
+### 閱讀文字文件
+
+- 點選 TXT、MD、DOCX、DOC、ODT 等檔案即可開啟，內容以連續捲動的方式顯示。
+- 下方資訊列顯示編碼、文字大小與閱讀進度。純文字與 Markdown 的編碼會自動判斷；如果出現亂碼，請從「編碼」選單改選正確的編碼。
+- 按住滑鼠左鍵拖曳可選取文字，`Ctrl + C` 複製。
+- 點選網址連結會用系統的瀏覽器開啟（只限 http、https 與 mailto）；文件內部的連結會捲動到該處。
+- 閱讀位置會自動記住，下次開啟從同一處繼續。
+
 ## 操作方式
 
 | 按鍵 / 操作 | 功能 |
@@ -170,6 +181,15 @@ SHA-256: 42345339f79f1afb32089424c2cbc926cf0e626a86098c93df5042a93c13df86
 | `P` | 開啟圖片、壓縮檔或資料夾後：自動播放 / 暫停 / 繼續（正向）。反向播放時按下會切換為正向播放 |
 | `Ctrl + P` | 反向自動播放 / 暫停 / 繼續。正向播放時按下會切換為反向播放 |
 | `Ctrl + ←` / `Ctrl + →` | 切換到上一個 / 下一個檔案、資料夾或影片；按住不放不會連續跳過 |
+
+### 文字文件操作
+
+- `↑` / `↓`：捲動幾行；滑鼠滾輪也可捲動。
+- `←` / `→`、`PageUp` / `PageDown`、空白鍵：上一頁 / 下一頁。
+- `Home` / `End`：文件開頭 / 結尾。
+- `Ctrl + 滑鼠滾輪`：調整文字大小（50%–400%），`Ctrl + 0` 回到 100%。
+- `Ctrl + ←` / `Ctrl + →`：同一資料夾的上一份 / 下一份文件。
+- `Delete`：刪除目前的文件（會先確認，移到資源回收桶）。
 
 ### 影片播放操作
 
@@ -243,6 +263,16 @@ SHA-256: 42345339f79f1afb32089424c2cbc926cf0e626a86098c93df5042a93c13df86
 - PDF 不套用濾鏡。
 - 頁面會在背景繪製，長寬最多 4096 像素。
 
+### 文字文件
+
+- 舊版 Word（.doc，97–2003）只顯示文字，不顯示格式與圖片，表格以定位字元分隔。不支援 Word 95 以前的檔案、有密碼的檔案與 RTF。
+- Word 與 ODT 以適合閱讀的方式重新排版，不保留頁面、頁首頁尾、字型、文字顏色與分欄。
+- 沒有編碼標記、內容又很短的檔案（例如只有幾個字的 Big5 檔）可能判斷錯誤，請手動選擇編碼。
+- Markdown 的圖片只讀取以相對路徑指定的本機檔案，不下載網路圖片；不執行 HTML 與指令碼。
+- 阿拉伯文、希伯來文等由右至左的文字，以及印地語等需要組字的文字，字不會變成亂碼，但排列與字形不正確。
+- 純文字檔上限為 32 MiB；Word 與 ODT 檔案上限為 256 MiB。
+- 縮圖瀏覽時只顯示檔案類型，不顯示內容；壓縮檔內的文字文件不會顯示。
+
 ### 影片
 
 - 影片解碼使用內建靜態連結的精簡 FFmpeg。
@@ -253,7 +283,7 @@ SHA-256: 42345339f79f1afb32089424c2cbc926cf0e626a86098c93df5042a93c13df86
 ### 無網路功能
 - 本軟體為純單機應用程式，所有操作均在使用者本機裝置上進行
 - 使用者不需要也不能提供帳號或密碼。
-- 軟體不具備網路內容瀏覽功能，無法連線觀看線上漫畫、圖片或影片
+- 軟體不具備網路內容瀏覽功能，無法連線觀看線上漫畫、圖片或影片；點選文件中的網址時，由系統的瀏覽器開啟
 - 僅支援開啟及閱讀儲存在本機裝置中的檔案。
 
 ## License
