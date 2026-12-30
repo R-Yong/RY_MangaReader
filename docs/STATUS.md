@@ -199,7 +199,7 @@
 5. ~~`THIRD_PARTY_NOTICES.md`、`docs/LICENSE_STATUS.md`、`docs/SBOM.spdx.json`~~ 已更新。新增 cfb、chardetng、fnv、pulldown-cmark、unicase、uuid，全部是 MIT 或 Apache-2.0；zip 更新為 9.10.1（與 Dependabot PR #20 的內容相同，本分支合併到 main 後該 PR 會自動關閉）
 6. ~~`release-templates/` 的版本號~~ 已改為 v2.4.0
 7. ~~授權核對與打包~~ 2026-12-30 由 Claude Code 核對（紀錄見本機 `release/license-staging/REVIEW-2.4.0.txt`）：Windows 版每個套件都有授權原文，FFmpeg 組態與 2.3.1 完全相同。成品在本機 `release/v2.4.0/`
-8. **尚未做**：合併到 main、建立標籤 `2.4.0` 與 GitHub Release
+8. 發布：2026-12-30 PR #21 已合併；之後改進打包腳本，讓 exe 不再含有編譯電腦的資料夾路徑（`--remap-path-prefix` 與 MSVC 的 `/d1trimfile`，殘留時停止打包），重新打包並更新 SHA-256。標籤 `2.4.0` 與 GitHub Release 在這份更新合併後建立
 
 ### 2.3.1 的紀錄
 

@@ -53,7 +53,7 @@ The Microsoft Visual C++ Redistributable (x64) is required. If the application r
 
 RY_MangaReader-v2.4.0-windows-x64.zip
 
-SHA-256: cbdbc15eaeabc6f7c97c19803d9adaaf600f38e7246c41fb0b4c42e2d1711ef1
+SHA-256: d33a3bc0d4067c7a2a5493ef491e76e29985bdd2998dba59973b515c19d75965
 
 ## User Interface
 

@@ -31,6 +31,21 @@ foreach ($name in @("avcodec", "avformat", "avutil", "avfilter", "avdevice", "sw
 $env:VCPKGRS_TRIPLET = $triplet
 Remove-Item Env:VCPKGRS_DYNAMIC -ErrorAction SilentlyContinue
 
+# 編譯器會把原始碼的完整路徑寫進 exe（panic 訊息用），其中含有 Windows 使用者名稱。
+# 發布檔不該帶有個人資訊，所以把這些路徑換成中性的名稱。
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+# 後面的規則優先，所以範圍最大的使用者資料夾放最前面
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$($env:USERPROFILE)=user",
+    "--remap-path-prefix=$rustupHome=rustup",
+    "--remap-path-prefix=$cargoHome=cargo",
+    "--remap-path-prefix=$projectDir=RY_MangaReader"
+) -join [char]0x1f
+# SDL2 是 C 原始碼，__FILE__ 要用 MSVC 的參數去掉前面的路徑
+$previousCflags = $env:CFLAGS
+$env:CFLAGS = "$previousCflags /d1trimfile:$cargoHome\".Trim()
+
 Push-Location $projectDir
 try {
     & cargo build --release
@@ -40,10 +55,21 @@ try {
 }
 finally {
     Pop-Location
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+    $env:CFLAGS = $previousCflags
 }
 
 if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
     throw "Compiled executable not found: $exePath"
+}
+
+# 確認 exe 裡沒有使用者資料夾的路徑（正斜線與反斜線、ANSI 與 UTF-16 都檢查）
+$exeBytes = [IO.File]::ReadAllBytes($exePath)
+$exeText = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes).Replace("`0", "")
+foreach ($privatePath in @($env:USERPROFILE, $env:USERPROFILE.Replace('\', '/'))) {
+    if ($exeText.IndexOf($privatePath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw "The executable still contains the user profile path. Packaging stopped."
+    }
 }
 
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
