@@ -56,6 +56,7 @@ as declared by their package manifests.
 ### Apache-2.0 OR MIT
 
 - autocfg 1.5.1
+- chardetng 1.0.0
 - color 0.3.3
 - equivalent 1.0.3
 - fastrand 2.5.0
@@ -92,6 +93,7 @@ as declared by their package manifests.
 - usvg 0.51.0
 - utf8_iter 1.1.0
 - utf_types 1.0.0
+- uuid 1.30.0
 - vello_common 0.3.0
 - vello_cpu 0.3.0
 - zeroize 1.9.2
@@ -101,6 +103,7 @@ as declared by their package manifests.
 
 - atomic 0.6.1
 - cexpr 0.6.0
+- fnv 1.0.7
 - rustc-hash 1.1.0
 
 ### BSD-2-Clause
@@ -110,6 +113,7 @@ as declared by their package manifests.
 ### BSD-2-Clause OR Apache-2.0 OR MIT
 
 - zerocopy 0.8.66
+- zerocopy-derive 0.8.66
 
 ### BSD-3-Clause
 
@@ -148,9 +152,9 @@ as declared by their package manifests.
 
 ### MIT
 
+- cfb 0.17.0
 - cfg_aliases 0.2.2
 - color_quant 1.1.0
-- crunchy 0.2.4
 - fax 0.2.7
 - float-cmp 0.9.0
 - fontdb 0.24.0
@@ -165,6 +169,7 @@ as declared by their package manifests.
 - phf_macros 0.13.1
 - phf_shared 0.13.1
 - pico-args 0.5.0
+- pulldown-cmark 0.13.6
 - rfd 0.18.0
 - rgb 0.8.53
 - rusqlite 0.44.0
@@ -180,7 +185,7 @@ as declared by their package manifests.
 - winresource 0.1.34
 - xml-rs 0.8.29
 - xmlwriter 0.1.0
-- zip 9.9.0
+- zip 9.10.1
 
 ### MIT AND Zlib
 
@@ -293,6 +298,7 @@ as declared by their package manifests.
 - toml_writer 1.2.0+spec-1.1.0
 - ttf-parser 0.25.1
 - typed-path 0.13.0
+- unicase 2.10.0
 - unicode-bidi 0.3.18
 - unicode-script 0.5.9
 - unicode-segmentation 1.13.3
@@ -303,7 +309,9 @@ as declared by their package manifests.
 - webbrowser 1.2.8
 - weezl 0.1.12
 - widestring 1.2.1
+- windows-link 0.101.0
 - windows-link 0.2.1
+- windows-sys 0.101.0
 - windows-sys 0.52.0
 - windows-sys 0.61.2
 - windows-targets 0.52.6

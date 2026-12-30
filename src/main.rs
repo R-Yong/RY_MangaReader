@@ -19,6 +19,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod document;
+mod document_view;
 mod formats;
 mod image_filter;
 mod reader_layout;
@@ -182,6 +184,12 @@ fn probe_video_info(path: &Path) -> Option<String> {
         tb.denominator(),
         seconds
     ))
+}
+
+fn path_has_document_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| document::DOCUMENT_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn is_image_name(name: &str) -> bool {
@@ -1162,6 +1170,8 @@ enum EntryKind {
     Video,
     Archive,
     Pdf,
+    /// 文字文件（TXT、Markdown、Word、ODT）
+    Document,
     Folder,
 }
 
@@ -1242,6 +1252,8 @@ fn scan_dir(dir: &Path) -> Vec<FileEntry> {
             EntryKind::Archive
         } else if ext == "pdf" {
             EntryKind::Pdf
+        } else if document::DOCUMENT_EXTS.contains(&ext.as_str()) {
+            EntryKind::Document
         } else {
             continue;
         };
@@ -1389,6 +1401,11 @@ fn detect_archive(path: &Path) -> Option<ArcKind> {
 }
 
 enum LoadMsg {
+    /// 文字文件載入完成，以及使用者指定的編碼
+    Document(
+        Result<Box<document::Document>, String>,
+        Option<&'static str>,
+    ),
     Progress(usize),
     Done(Result<(Book, PathBuf), String>),
 }
@@ -2710,6 +2727,9 @@ fn make_thumb(path: &Path) -> Option<egui::ColorImage> {
     if !path.is_dir() && VIDEO_EXTS.contains(&ext.as_str()) {
         return make_video_thumb(path);
     }
+    if !path.is_dir() && document::DOCUMENT_EXTS.contains(&ext.as_str()) {
+        return None; // 文件沒有縮圖，畫面顯示副檔名
+    }
     if ext == "pdf" {
         // 和開啟 PDF 用同一個上限；超過一般上限的大檔一次只處理一個，
         // 避免兩個縮圖執行緒同時把兩份數百 MB 的 PDF 讀進記憶體
@@ -3522,6 +3542,9 @@ fn path_entry_kind(path: &Path) -> Option<EntryKind> {
         EntryKind::Video
     } else if ext == "pdf" {
         EntryKind::Pdf
+    } else if document::DOCUMENT_EXTS.contains(&ext.as_str()) {
+        // 要在壓縮檔之前判斷：DOCX 與 ODT 的檔頭就是 ZIP
+        EntryKind::Document
     } else if ARCHIVE_EXTS.contains(&ext.as_str()) || detect_archive(path).is_some() {
         EntryKind::Archive
     } else {
@@ -4048,14 +4071,14 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "縮圖大小") => "缩略图大小",
         (Language::English, "縮圖大小") => "Thumbnail Size",
         (Language::Japanese, "縮圖大小") => "サムネイルサイズ",
-        (Language::SimplifiedChinese, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
-            "此文件夹中没有受支持的图片或压缩文件"
+        (Language::SimplifiedChinese, "這個資料夾裡沒有支援的檔案") => {
+            "此文件夹中没有受支持的文件"
         }
-        (Language::English, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
-            "No supported images or archives in this folder"
+        (Language::English, "這個資料夾裡沒有支援的檔案") => {
+            "No supported files in this folder"
         }
-        (Language::Japanese, "這個資料夾裡沒有支援的圖片或壓縮檔") => {
-            "このフォルダーに対応する画像や圧縮ファイルはありません"
+        (Language::Japanese, "這個資料夾裡沒有支援的檔案") => {
+            "このフォルダーに対応するファイルはありません"
         }
         (Language::SimplifiedChinese, "正在讀取資料夾…") => "正在读取文件夹…",
         (Language::English, "正在讀取資料夾…") => "Reading folder…",
@@ -4351,9 +4374,13 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "音樂") => "音乐",
         (Language::English, "音樂") => "Music",
         (Language::Japanese, "音樂") => "ミュージック",
-        (Language::SimplifiedChinese, "漫畫 / 圖片 / 影片") => "漫画 / 图片 / 视频",
-        (Language::English, "漫畫 / 圖片 / 影片") => "Manga / Images / Videos",
-        (Language::Japanese, "漫畫 / 圖片 / 影片") => "漫画 / 画像 / 動画",
+        (Language::SimplifiedChinese, "漫畫 / 圖片 / 影片 / 文件") => {
+            "漫画 / 图片 / 视频 / 文档"
+        }
+        (Language::English, "漫畫 / 圖片 / 影片 / 文件") => {
+            "Manga / Images / Videos / Documents"
+        }
+        (Language::Japanese, "漫畫 / 圖片 / 影片 / 文件") => "漫画 / 画像 / 動画 / 文書",
         (Language::SimplifiedChinese, "上一部影片") => "上一部视频",
         (Language::English, "上一部影片") => "Previous video",
         (Language::Japanese, "上一部影片") => "前の動画",
@@ -4739,6 +4766,71 @@ fn tr(language: Language, traditional: &'static str) -> &'static str {
         (Language::Japanese, "這部影片無法播放（解碼器發生內部錯誤）") => {
             "この動画は再生できません（デコーダーで内部エラーが発生しました）"
         }
+        (Language::SimplifiedChinese, "編碼") => "编码",
+        (Language::English, "編碼") => "Encoding",
+        (Language::Japanese, "編碼") => "文字コード",
+        (Language::SimplifiedChinese, "自動偵測") => "自动检测",
+        (Language::English, "自動偵測") => "Auto",
+        (Language::Japanese, "自動偵測") => "自動判定",
+        (Language::SimplifiedChinese, "字數") => "字数",
+        (Language::English, "字數") => "Characters",
+        (Language::Japanese, "字數") => "文字数",
+        (Language::SimplifiedChinese, "上一份文件") => "上一份文档",
+        (Language::English, "上一份文件") => "Previous document",
+        (Language::Japanese, "上一份文件") => "前の文書",
+        (Language::SimplifiedChinese, "下一份文件") => "下一份文档",
+        (Language::English, "下一份文件") => "Next document",
+        (Language::Japanese, "下一份文件") => "次の文書",
+        (Language::SimplifiedChinese, "文件內容太大，已停止") => "文档内容过大，已停止",
+        (Language::English, "文件內容太大，已停止") => {
+            "The document is too large; stopped"
+        }
+        (Language::Japanese, "文件內容太大，已停止") => {
+            "文書の内容が大きすぎるため、中止しました"
+        }
+        (Language::SimplifiedChinese, "文件檔案損毀或不支援") => "文档损坏或不受支持",
+        (Language::English, "文件檔案損毀或不支援") => {
+            "The document is damaged or not supported"
+        }
+        (Language::Japanese, "文件檔案損毀或不支援") => {
+            "文書ファイルが破損しているか、対応していません"
+        }
+        (Language::SimplifiedChinese, "文件有密碼保護，無法開啟") => {
+            "文档受密码保护，无法打开"
+        }
+        (Language::English, "文件有密碼保護，無法開啟") => {
+            "The document is password-protected and cannot be opened"
+        }
+        (Language::Japanese, "文件有密碼保護，無法開啟") => {
+            "パスワードで保護されているため、文書を開けません"
+        }
+        (Language::SimplifiedChinese, "不支援 Word 95 以前的 .doc 檔案，請另存為 .docx") => {
+            "不支持 Word 95 及更早版本的 .doc 文件，请另存为 .docx"
+        }
+        (Language::English, "不支援 Word 95 以前的 .doc 檔案，請另存為 .docx") => {
+            "Word 95 and earlier .doc files are not supported; save the file as .docx"
+        }
+        (Language::Japanese, "不支援 Word 95 以前的 .doc 檔案，請另存為 .docx") => {
+            "Word 95 以前の .doc ファイルには対応していません。.docx で保存し直してください"
+        }
+        (Language::SimplifiedChinese, "不支援 RTF 格式，請另存為 .docx") => {
+            "不支持 RTF 格式，请另存为 .docx"
+        }
+        (Language::English, "不支援 RTF 格式，請另存為 .docx") => {
+            "RTF is not supported; save the file as .docx"
+        }
+        (Language::Japanese, "不支援 RTF 格式，請另存為 .docx") => {
+            "RTF 形式には対応していません。.docx で保存し直してください"
+        }
+        (Language::SimplifiedChinese, "讀取文件時發生內部錯誤（檔案可能已損毀）") => {
+            "读取文档时发生内部错误（文件可能已损坏）"
+        }
+        (Language::English, "讀取文件時發生內部錯誤（檔案可能已損毀）") => {
+            "Internal error while reading the document (the file may be damaged)"
+        }
+        (Language::Japanese, "讀取文件時發生內部錯誤（檔案可能已損毀）") => {
+            "文書の読み込み中に内部エラーが発生しました（ファイルが破損している可能性があります）"
+        }
         _ => traditional,
     }
 }
@@ -4809,6 +4901,12 @@ const LOCALIZED_MESSAGES: &[&str] = &[
     "解碼器發生內部錯誤",
     "讀不到影片資訊",
     "這部影片無法播放（解碼器發生內部錯誤）",
+    "文件內容太大，已停止",
+    "文件檔案損毀或不支援",
+    "文件有密碼保護，無法開啟",
+    "不支援 Word 95 以前的 .doc 檔案，請另存為 .docx",
+    "不支援 RTF 格式，請另存為 .docx",
+    "讀取文件時發生內部錯誤（檔案可能已損毀）",
 ];
 
 /// Translate application-generated status and error strings at the UI boundary.
@@ -5121,6 +5219,8 @@ struct State {
     /// 側邊欄是否顯示我的最愛面板，以及面板高度
     show_favorites: Option<bool>,
     favorites_height: Option<f32>,
+    /// 文字文件的文字大小（%）
+    document_zoom: Option<u32>,
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -5362,6 +5462,12 @@ impl State {
                         st.filter_panel_height = v.parse::<f32>().ok().filter(|n| n.is_finite())
                     }
                     "tree_follow" => st.tree_follow = v.parse().ok(),
+                    "document_zoom" => {
+                        st.document_zoom = v
+                            .parse::<u32>()
+                            .ok()
+                            .map(|n| n.clamp(document_view::ZOOM_MIN, document_view::ZOOM_MAX))
+                    }
                     "favorite" => {
                         let path = PathBuf::from(v);
                         if !v.is_empty()
@@ -5511,6 +5617,9 @@ impl State {
         }
         if let Some(v) = self.tree_follow {
             out.push_str(&format!("tree_follow\t{v}\n"));
+        }
+        if let Some(v) = self.document_zoom {
+            out.push_str(&format!("document_zoom\t{v}\n"));
         }
         if let Some(v) = self.magnifier_zoom.filter(|n| n.is_finite()) {
             out.push_str(&format!("magnifier_zoom\t{v}\n"));
@@ -5762,6 +5871,8 @@ struct App {
     pending_select: Option<PendingSelect>,
     // 獨立影片播放器；不放進 Book，避免沿用圖片翻頁與動畫控制。
     video_player: Option<egui_video::Player>,
+    /// 閱讀中的文字文件；和影片一樣不放進 Book，因為沒有「頁」的概念
+    document: Option<document_view::DocumentView>,
     audio_device: Option<egui_video::AudioDevice>,
     egui_ctx: egui::Context,
     video_seek_repeat: Option<(egui::Key, Instant)>,
@@ -5994,6 +6105,7 @@ impl App {
             browse_scan: None,
             pending_select: None,
             video_player: None,
+            document: None,
             audio_device,
             egui_ctx: ctx,
             video_seek_repeat: None,
@@ -6019,6 +6131,165 @@ impl App {
 
     fn book_len(&self) -> usize {
         self.book.as_ref().map(|b| b.len()).unwrap_or(0)
+    }
+
+    /// 正在閱讀（書、影片或文字文件），不是在預覽模式
+    fn reading(&self) -> bool {
+        self.book.is_some() || self.video_player.is_some() || self.document.is_some()
+    }
+
+    /// 在背景執行緒讀取文字文件；`forced` 是使用者指定的編碼
+    fn start_open_document(&mut self, path: PathBuf, forced: Option<&'static str>) {
+        self.nav_start = None;
+        let (tx, rx) = mpsc::channel();
+        let worker_path = path.clone();
+        let hint = NAME_ENCODING_HINT.load(AtomicOrdering::Relaxed);
+        let ctx = self.egui_ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("document-load".to_string())
+            // 走訪巢狀的 XML 是遞迴的；層數有上限，堆疊給寬一點確保夠用
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let doc = document::load(&worker_path, forced, hint)?;
+                    document_view::prepare_fonts(&doc);
+                    Ok(Box::new(doc))
+                }))
+                .unwrap_or_else(|_| Err("讀取文件時發生內部錯誤（檔案可能已損毀）".to_string()));
+                let _ = tx.send(LoadMsg::Document(result, forced));
+                ctx.request_repaint();
+            });
+        if let Err(error) = spawned {
+            self.status = format!("無法開啟檔案：{error}");
+            return;
+        }
+        self.loading = Some(Loading {
+            rx,
+            path,
+            count: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            finished: false,
+        });
+        self.status.clear();
+    }
+
+    fn install_document(
+        &mut self,
+        doc: document::Document,
+        path: PathBuf,
+        forced: Option<&'static str>,
+    ) {
+        self.persist_document();
+        self.close_book();
+        self.folder_media.clear();
+        self.folder_media_pos = None;
+        document_view::apply_pending_fonts(&self.egui_ctx);
+        let position = self
+            .state
+            .pos
+            .get(path.to_string_lossy().as_ref())
+            .map_or(0, |(position, _)| *position);
+        if let Some(dir) = path.parent() {
+            self.set_browse_dir(dir.to_path_buf());
+        }
+        self.book_path = Some(path.clone());
+        self.document = Some(document_view::DocumentView::new(
+            path, doc, forced, position,
+        ));
+        self.info_file_size = None;
+        self.list_seen = usize::MAX;
+        self.egui_ctx.request_repaint();
+    }
+
+    /// 記住文字文件讀到哪裡
+    fn persist_document(&mut self) {
+        let Some(view) = &self.document else { return };
+        let position = view.position();
+        if position != self.saved_page {
+            self.state
+                .touch_pos(view.path.to_string_lossy().to_string(), position);
+            self.saved_page = position;
+            self.save_due = Some(Instant::now() + Duration::from_millis(1000));
+        }
+    }
+
+    /// 同一個資料夾裡的文字文件（依目前排序）
+    fn sibling_documents(&self, path: &Path) -> Vec<PathBuf> {
+        let mut entries: Vec<FileEntry> = path
+            .parent()
+            .map(scan_dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::Document)
+            .collect();
+        sort_entries(&mut entries, self.sort);
+        entries.into_iter().map(|e| e.path).collect()
+    }
+
+    fn switch_document(&mut self, forward: bool) {
+        let Some(current) = self.document.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
+        let list = self.sibling_documents(&current);
+        let target = list.iter().position(|p| p == &current).and_then(|i| {
+            if forward {
+                list.get(i + 1)
+            } else {
+                i.checked_sub(1).and_then(|i| list.get(i))
+            }
+        });
+        match target {
+            Some(path) => self.start_open_document(path.clone(), None),
+            None => {
+                let message = if forward {
+                    "已經是最後一個，沒有下一個檔案 / 資料夾了"
+                } else {
+                    "已經是第一個，沒有上一個檔案 / 資料夾了"
+                };
+                self.notice = Some((message.to_string(), Instant::now()));
+            }
+        }
+    }
+
+    fn document_zoom(&self) -> u32 {
+        self.state.document_zoom.unwrap_or(100)
+    }
+
+    fn set_document_zoom(&mut self, zoom: u32) {
+        let zoom = zoom.clamp(document_view::ZOOM_MIN, document_view::ZOOM_MAX);
+        if zoom != self.document_zoom() {
+            self.state.document_zoom = Some(zoom);
+            self.save_due = Some(Instant::now() + Duration::from_millis(1000));
+        }
+    }
+
+    /// 閱讀時刪除目前的文字文件：成功後開下一份，已是最後一份就回到預覽模式
+    fn delete_document_while_reading(&mut self, request: DeleteRequest) {
+        let Some(path) = request.paths.first().cloned() else {
+            return;
+        };
+        let list = self.sibling_documents(&path);
+        let next = list
+            .iter()
+            .position(|p| p == &path)
+            .and_then(|i| list.get(i + 1))
+            .cloned();
+        if let Err(error) = move_to_recycle_bin(&path) {
+            self.status = format!("無法刪除：{error}");
+            return;
+        }
+        self.document = None;
+        self.close_book();
+        let deleted_index = self.entries.iter().position(|e| e.path == path);
+        self.forget_deleted_entry(&path);
+        self.reload_after_file_op(None, deleted_index);
+        if let Some(next) = next {
+            self.start_open_document(next, None);
+        }
+        self.notice = Some((
+            format!("{MOVED_TO_BIN_PREFIX}{}", request.name),
+            Instant::now(),
+        ));
     }
 
     fn open_video(&mut self, path: PathBuf) {
@@ -6380,6 +6651,8 @@ impl App {
 
     fn close_book(&mut self) {
         self.stop_playback();
+        self.persist_document();
+        self.document = None;
         // [video-safety] 內部出過錯的播放器，停止與釋放時也可能再出錯，所以都包起來
         if let Some(player) = self.video_player.as_mut() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| player.stop()));
@@ -6494,6 +6767,11 @@ impl App {
     }
 
     fn open_path_inner(&mut self, path: PathBuf) {
+        // 要在壓縮檔之前判斷：DOCX 與 ODT 的檔頭就是 ZIP
+        if path_has_document_ext(&path) && !path.is_dir() {
+            self.start_open_document(path, None);
+            return;
+        }
         if path
             .extension()
             .and_then(|e| e.to_str())
@@ -6638,6 +6916,8 @@ impl App {
                 .collect();
             sort_entries(&mut self.folder_media, self.sort);
         }
+        self.persist_document();
+        self.document = None;
         self.book = Some(book);
         self.book_path = Some(effective);
         self.page = page;
@@ -6677,7 +6957,7 @@ impl App {
     /// 閱讀模式按 Delete：只處理「獨立的圖片」（資料夾裡的單張圖片）與「影片」；
     /// 壓縮檔與 PDF 裡的頁面不是獨立檔案，不處理。
     fn request_reading_delete(&mut self) {
-        let path = if self.video_player.is_some() {
+        let path = if self.video_player.is_some() || self.document.is_some() {
             self.book_path.clone()
         } else {
             self.folder_file_at(self.page)
@@ -6871,6 +7151,10 @@ impl App {
     /// 閱讀模式刪除目前的圖片或影片。
     /// 成功：自動切到下一項；已是最後一項就回到預覽模式。失敗：留在原本的畫面。
     fn delete_while_reading(&mut self, request: DeleteRequest) {
+        if self.document.is_some() {
+            self.delete_document_while_reading(request);
+            return;
+        }
         let Some(path) = request.paths.first().cloned() else {
             return;
         };
@@ -7070,8 +7354,13 @@ impl App {
             return;
         };
         let mut finished: Option<Result<(Book, PathBuf), String>> = None;
+        let mut finished_document = None;
         loop {
             match l.rx.try_recv() {
+                Ok(LoadMsg::Document(result, forced)) => {
+                    finished_document = Some((result, forced));
+                    break;
+                }
                 Ok(LoadMsg::Progress(n)) => l.count = n,
                 Ok(LoadMsg::Done(r)) => finished = Some(r),
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -7083,6 +7372,16 @@ impl App {
                     break;
                 }
             }
+        }
+        if let Some((result, forced)) = finished_document {
+            l.finished = true;
+            let path = l.path.clone();
+            self.loading = None;
+            match result {
+                Ok(doc) => self.install_document(*doc, path, forced),
+                Err(error) => self.status = error,
+            }
+            return;
         }
         match finished {
             Some(r) => {
@@ -7159,7 +7458,10 @@ impl App {
 
     /// 目前顯示的內容是不是不套用濾鏡的類型（影片、PDF、動畫），是的話濾鏡面板鎖定不能調整
     fn filter_locked(&self) -> bool {
-        if self.video_player.is_some() || matches!(self.book, Some(Book::Pdf { .. })) {
+        if self.video_player.is_some()
+            || self.document.is_some()
+            || matches!(self.book, Some(Book::Pdf { .. }))
+        {
             return true;
         }
         if self.book.is_none() {
@@ -7490,6 +7792,24 @@ impl App {
                 rows.push(("檔案大小", format_size(n)));
             }
             rows.push(("影片長度", format_video_time(player.duration_ms)));
+        } else if let Some(view) = &self.document {
+            if self.info_file_size.as_ref().map(|(p, _)| p) != Some(&view.path) {
+                let size = std::fs::metadata(&view.path).ok().map(|m| m.len());
+                self.info_file_size = Some((view.path.clone(), size));
+            }
+            let name = view.path.file_name().unwrap_or_default().to_string_lossy();
+            rows.push(("名稱", display_name(&name)));
+            if let Some(parent) = view.path.parent() {
+                rows.push(("位置", location(parent)));
+            }
+            rows.push(("格式", view.doc.format.to_string()));
+            if let Some(encoding) = view.doc.encoding {
+                rows.push(("編碼", encoding.to_string()));
+            }
+            if let Some((_, Some(n))) = self.info_file_size {
+                rows.push(("檔案大小", format_size(n)));
+            }
+            rows.push(("字數", view.doc.char_count.to_string()));
         } else if let Some(entry) = self.selected_thumb.and_then(|i| self.entries.get(i)) {
             rows.push(("名稱", display_name(&entry.name)));
             if let Some(parent) = entry.path.parent() {
@@ -8284,7 +8604,7 @@ impl App {
             let message = if self.browse_scan.is_some() {
                 "正在讀取資料夾…"
             } else {
-                "這個資料夾裡沒有支援的圖片或壓縮檔"
+                "這個資料夾裡沒有支援的檔案"
             };
             // 空資料夾也能在空白處按右鍵貼上
             let background = ui.interact(
@@ -8822,6 +9142,15 @@ impl App {
                     egui::Color32::from_rgb(46, 118, 196),
                 );
             }
+            EntryKind::Document => {
+                for (i, width) in [7.0, 8.0, 8.0, 5.0].into_iter().enumerate() {
+                    let ly = y + 5.5 + i as f32 * 2.5;
+                    p.line_segment(
+                        [egui::pos2(x + 5.0, ly), egui::pos2(x + 5.0 + width, ly)],
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(84, 124, 176)),
+                    );
+                }
+            }
             EntryKind::Folder => unreachable!(),
         }
     }
@@ -8837,8 +9166,7 @@ impl App {
         let lang = self.state.language;
         let can_paste = self.file_clipboard.is_some() && self.browse_dir.is_some();
         // 右鍵選單只在預覽模式（沒有開啟任何檔案）提供，避免對正在看的檔案動手
-        let list_menu =
-            self.book.is_none() && self.video_player.is_none() && self.loading.is_none();
+        let list_menu = !self.reading() && self.loading.is_none();
         let query = self.search_query.trim().to_lowercase();
         let filtered: Vec<usize> = self
             .entries
@@ -8850,11 +9178,7 @@ impl App {
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
         let current_file: Option<PathBuf> = match (&self.book, &self.book_path) {
             (Some(Book::Folder { files }), _) => files.get(self.page).cloned(),
-            (Some(_), Some(p)) | (None, Some(p))
-                if self.video_player.is_some() || self.book.is_some() =>
-            {
-                Some(p.clone())
-            }
+            (Some(_), Some(p)) | (None, Some(p)) if self.reading() => Some(p.clone()),
             _ => None,
         };
 
@@ -8892,8 +9216,7 @@ impl App {
                 let entry_index = filtered[row - offset];
                 let e = &self.entries[entry_index];
                 let selected = current_file.as_ref() == Some(&e.path)
-                    || (self.book.is_none()
-                        && self.video_player.is_none()
+                    || (!self.reading()
                         && self.loading.is_none()
                         && self.selection.contains(&entry_index));
                 let mut clicked = false;
@@ -8916,8 +9239,7 @@ impl App {
                 });
                 if clicked {
                     self.list_seen = row;
-                    if self.book.is_none() && self.video_player.is_none() && self.loading.is_none()
-                    {
+                    if !self.reading() && self.loading.is_none() {
                         let path = e.path.clone();
                         self.select_single(Some(entry_index));
                         self.scroll_to_selected = true;
@@ -9130,7 +9452,7 @@ impl eframe::App for App {
 
         let sort_before = self.sort;
         let preferences_before = (self.spread, self.rtl, self.cover_alone, self.fit, self.sort);
-        let browsing = self.book.is_none() && self.video_player.is_none() && self.loading.is_none();
+        let browsing = !self.reading() && self.loading.is_none();
 
         // ── 鍵盤 ──
         // 正在搜尋框 / 間隔輸入框打字時，字母、空白、Backspace、←/→ 等按鍵留給文字輸入
@@ -9184,7 +9506,7 @@ impl eframe::App for App {
         if key(egui::Key::Escape) {
             if self.fullscreen {
                 toggle_fullscreen = true;
-            } else if self.book.is_some() || self.video_player.is_some() || self.loading.is_some() {
+            } else if self.reading() || self.loading.is_some() {
                 close_requested = true;
             }
         }
@@ -9201,6 +9523,8 @@ impl eframe::App for App {
         {
             if browsing {
                 self.thumb_size = THUMB_SIZE_DEFAULT;
+            } else if self.document.is_some() {
+                self.set_document_zoom(100);
             } else {
                 self.reader_zoom = 100;
                 self.reader_scroll_target = Some(egui::Vec2::ZERO);
@@ -9290,7 +9614,7 @@ impl eframe::App for App {
         // macOS 的 Cmd+Backspace 是「移到垃圾桶」，上面已經處理過，這裡不要再當成「上一層」
         let plain_backspace = !ctx.input(|i| i.modifiers.command);
         if key(egui::Key::Backspace) && plain_backspace {
-            if self.book.is_some() || self.video_player.is_some() || self.loading.is_some() {
+            if self.reading() || self.loading.is_some() {
                 close_requested = true;
             } else if browsing {
                 go_up = true;
@@ -9404,6 +9728,28 @@ impl eframe::App for App {
             }
             if key(egui::Key::ArrowDown) {
                 self.adjust_video_volume(-0.05);
+            }
+        } else if let Some(view) = self.document.as_mut() {
+            if key(egui::Key::ArrowDown) {
+                view.scroll_lines(3.0);
+            }
+            if key(egui::Key::ArrowUp) {
+                view.scroll_lines(-3.0);
+            }
+            if plain_key(egui::Key::ArrowRight) || key(egui::Key::PageDown) || key(egui::Key::Space)
+            {
+                view.scroll_page(true);
+                // 剛點過的按鈕還有焦點時，空白鍵不要再按它一次
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            }
+            if plain_key(egui::Key::ArrowLeft) || key(egui::Key::PageUp) {
+                view.scroll_page(false);
+            }
+            if key(egui::Key::Home) {
+                view.go_to_start();
+            }
+            if key(egui::Key::End) {
+                view.go_to_end();
             }
         } else if self.book.is_some() {
             // 方向鍵固定：→ 下一頁、← 上一頁（和閱讀方向設定無關）
@@ -9610,6 +9956,17 @@ impl eframe::App for App {
                     localize_message(self.state.language, &self.status)
                 )
             }
+        } else if let Some(view) = &self.document {
+            let name = view.path.file_name().unwrap_or_default().to_string_lossy();
+            let progress = format!("{:.0}%　{}", view.progress() * 100.0, display_name(&name));
+            if self.status.is_empty() {
+                progress
+            } else {
+                format!(
+                    "{progress}　{}",
+                    localize_message(self.state.language, &self.status)
+                )
+            }
         } else if !self.status.is_empty() {
             localize_message(self.state.language, &self.status)
         } else if browsing {
@@ -9632,7 +9989,15 @@ impl eframe::App for App {
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-            status_text = if is_pdf {
+            let is_document = path_has_document_ext(&l.path);
+            status_text = if is_document {
+                match self.state.language {
+                    Language::TraditionalChinese => format!("正在載入 {filename}…"),
+                    Language::SimplifiedChinese => format!("正在加载 {filename}…"),
+                    Language::English => format!("Loading {filename}…"),
+                    Language::Japanese => format!("{filename} を読み込み中…"),
+                }
+            } else if is_pdf {
                 match self.state.language {
                     Language::TraditionalChinese => format!("正在載入 PDF {filename}…"),
                     Language::SimplifiedChinese => format!("正在載入 PDF {filename}…"),
@@ -9673,10 +10038,11 @@ impl eframe::App for App {
         }
 
         let mut new_page: Option<usize> = None;
+        let mut new_encoding: Option<Option<&'static str>> = None;
         let mut jump: Option<u8> = None; // 0 上一個檔案 / 1 上一頁 / 2 下一頁 / 3 下一個檔案
                                          // Ctrl（或 Cmd）+ ←/→：等同按下底部的 |< / >| 按鈕
                                          // （影片 → 同資料夾的上一部 / 下一部；縮圖瀏覽 → 上一個 / 下一個資料夾；其他 → 上一個 / 下一個檔案或資料夾）
-        if self.video_player.is_some() || self.book.is_some() || browsing {
+        if self.reading() || browsing {
             jump = ctrl_nav;
         }
         let mut actions: Vec<UiAction> = Vec::new();
@@ -9715,7 +10081,10 @@ impl eframe::App for App {
                         if ui.button(tr(lang, "清除閱覽紀錄與上次位置")).clicked() {
                             self.state.clear_reading_history();
                             clear_tree_expansion_state(ctx, &self.tree_roots);
-                            self.saved_page = self.page;
+                            self.saved_page = match &self.document {
+                                Some(view) => view.position(),
+                                None => self.page,
+                            };
                             self.notice =
                                 Some(("已清除閱覽紀錄與上次位置".to_string(), Instant::now()));
                             ui.close_menu();
@@ -9962,6 +10331,27 @@ impl eframe::App for App {
                         {
                             jump = Some(3);
                         }
+                    } else if let Some(view) = self.document.as_mut() {
+                        if ui
+                            .button("|<")
+                            .on_hover_text(tr(self.state.language, "上一份文件"))
+                            .clicked()
+                        {
+                            jump = Some(0);
+                        }
+                        if ui.button("<").clicked() {
+                            view.scroll_page(false);
+                        }
+                        if ui.button(">").clicked() {
+                            view.scroll_page(true);
+                        }
+                        if ui
+                            .button(">|")
+                            .on_hover_text(tr(self.state.language, "下一份文件"))
+                            .clicked()
+                        {
+                            jump = Some(3);
+                        }
                     } else if self.book.is_some() {
                         if ui
                             .button("|<")
@@ -10028,6 +10418,37 @@ impl eframe::App for App {
                             player.options.set_audio_volume(volume);
                         }
                         ui.label(format!("{:.0}%", volume * 100.0));
+                    } else if let Some(view) = self.document.as_mut() {
+                        let mut fraction = view.progress();
+                        ui.spacing_mut().slider_width = 240.0;
+                        let slider = egui::Slider::new(&mut fraction, 0.0_f32..=1.0_f32);
+                        if ui.add(slider.show_value(false)).changed() {
+                            view.seek(fraction);
+                        }
+                        if let Some(encoding) = view.doc.encoding {
+                            let auto = tr(self.state.language, "自動偵測");
+                            let label = tr(self.state.language, "編碼");
+                            let selected = if view.forced_encoding.is_some() {
+                                format!("{label}: {encoding}")
+                            } else {
+                                format!("{label}: {encoding} ({auto})")
+                            };
+                            let mut choice = view.forced_encoding;
+                            egui::ComboBox::from_id_salt("document-encoding")
+                                .selected_text(selected)
+                                .width(210.0)
+                                .height(420.0)
+                                .show_ui(ui, |ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    ui.selectable_value(&mut choice, None, auto);
+                                    for (name, value) in document::ENCODING_CHOICES {
+                                        ui.selectable_value(&mut choice, Some(*value), *name);
+                                    }
+                                });
+                            if choice != view.forced_encoding {
+                                new_encoding = Some(choice);
+                            }
+                        }
                     } else if len > 1 {
                         let mut slider_page = self.page + 1;
                         ui.spacing_mut().slider_width = 240.0;
@@ -10037,40 +10458,47 @@ impl eframe::App for App {
                             new_page = Some(slider_page - 1);
                         }
                     }
-                    if ui
-                        .selectable_label(self.magnifier_active, "🔍")
-                        .on_hover_text(tr(self.state.language, "切換局部放大鏡（中鍵）"))
-                        .clicked()
-                    {
-                        self.magnifier_active = !self.magnifier_active;
-                    }
-                    let play_label = if let Some(player) = &self.video_player {
-                        if player.player_state.get() == egui_video::PlayerState::Playing {
-                            format!("⏸ {}", tr(self.state.language, "暫停"))
-                        } else {
-                            format!("▶ {}", tr(self.state.language, "繼續"))
+                    // 放大鏡與播放對文字文件沒有意義
+                    if self.document.is_none() {
+                        if ui
+                            .selectable_label(self.magnifier_active, "🔍")
+                            .on_hover_text(tr(self.state.language, "切換局部放大鏡（中鍵）"))
+                            .clicked()
+                        {
+                            self.magnifier_active = !self.magnifier_active;
                         }
-                    } else {
-                        match self.playback {
-                            Playback::Forward | Playback::Reverse => {
+                        let play_label = if let Some(player) = &self.video_player {
+                            if player.player_state.get() == egui_video::PlayerState::Playing {
                                 format!("⏸ {}", tr(self.state.language, "暫停"))
-                            }
-                            Playback::PausedForward | Playback::PausedReverse => {
+                            } else {
                                 format!("▶ {}", tr(self.state.language, "繼續"))
                             }
-                            Playback::Stopped => format!("▶ {}", tr(self.state.language, "播放")),
-                        }
-                    };
-                    if ui.button(play_label).clicked() {
-                        if self.video_player.is_some() {
-                            self.toggle_video_playback();
                         } else {
-                            self.playback_button();
+                            match self.playback {
+                                Playback::Forward | Playback::Reverse => {
+                                    format!("⏸ {}", tr(self.state.language, "暫停"))
+                                }
+                                Playback::PausedForward | Playback::PausedReverse => {
+                                    format!("▶ {}", tr(self.state.language, "繼續"))
+                                }
+                                Playback::Stopped => {
+                                    format!("▶ {}", tr(self.state.language, "播放"))
+                                }
+                            }
+                        };
+                        if ui.button(play_label).clicked() {
+                            if self.video_player.is_some() {
+                                self.toggle_video_playback();
+                            } else {
+                                self.playback_button();
+                            }
                         }
                     }
                     // 縮放比例：閱讀圖片時是畫面的縮放，預覽模式是縮圖大小（預設大小為 100%）
                     let zoom_percent = if self.book.is_some() && self.video_player.is_none() {
                         Some(self.reader_zoom)
+                    } else if self.document.is_some() {
+                        Some(self.document_zoom())
                     } else if browsing {
                         Some((self.thumb_size / THUMB_SIZE_DEFAULT * 100.0).round() as u32)
                     } else {
@@ -10422,6 +10850,30 @@ impl eframe::App for App {
                     return;
                 }
 
+                if self.document.is_some() {
+                    if ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+                        let steps = ctrl_wheel_steps(ctx, &mut self.zoom_wheel_accum);
+                        if steps != 0 {
+                            let zoom = self.document_zoom() as i32 + steps * 10;
+                            self.set_document_zoom(zoom.max(0) as u32);
+                        }
+                    }
+                    let zoom = self.document_zoom();
+                    if let Some(view) = self.document.as_mut() {
+                        match view.show(ui, zoom) {
+                            Some(document_view::LinkAction::External(url)) => {
+                                ctx.open_url(egui::OpenUrl::new_tab(url));
+                            }
+                            Some(document_view::LinkAction::Jump(block)) => {
+                                view.jump_to(block);
+                                ctx.request_repaint();
+                            }
+                            None => {}
+                        }
+                    }
+                    return;
+                }
+
                 if let Some(player) = self.video_player.as_mut() {
                     let available = ui.available_size();
                     let aspect = if player.size.y > 0.0 {
@@ -10648,6 +11100,8 @@ impl eframe::App for App {
             None => {}
         }
         match jump {
+            Some(0) if self.document.is_some() => self.switch_document(false),
+            Some(3) if self.document.is_some() => self.switch_document(true),
             Some(0) if self.video_player.is_some() => self.switch_video(false),
             Some(0) if browsing => self.switch_browse_folder(false),
             Some(0) => self.switch_book(false),
@@ -10661,6 +11115,13 @@ impl eframe::App for App {
         if let Some(p) = new_page {
             self.page = p;
             ctx.request_repaint();
+        }
+
+        if let Some(encoding) = new_encoding {
+            self.persist_document();
+            if let Some(path) = self.document.as_ref().map(|d| d.path.clone()) {
+                self.start_open_document(path, encoding);
+            }
         }
 
         if close_requested {
@@ -10694,12 +11155,13 @@ impl eframe::App for App {
         if want_open_file {
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter(
-                    tr(self.state.language, "漫畫 / 圖片 / 影片"),
+                    tr(self.state.language, "漫畫 / 圖片 / 影片 / 文件"),
                     &[
                         "zip", "cbz", "rar", "cbr", "7z", "cb7", "jpg", "jpeg", "png", "gif",
                         "bmp", "webp", "tif", "tiff", "psd", "psb", "avif", "jxl", "clip", "svg",
                         "svgz", "pdf", "webm", "flv", "mpg", "mpeg", "mkv", "avi", "wmv", "rmvb",
-                        "mp4", "mov",
+                        "mp4", "mov", "txt", "text", "log", "md", "markdown", "doc", "docx",
+                        "docm", "odt",
                     ],
                 )
                 .pick_file()
@@ -10797,6 +11259,7 @@ impl eframe::App for App {
         if self.book.is_some() && self.page != self.saved_page {
             self.persist();
         }
+        self.persist_document();
         if let Some(due) = self.save_due {
             let closing = ctx.input(|i| i.viewport().close_requested());
             let now = Instant::now();
@@ -10830,7 +11293,7 @@ fn setup_fonts(ctx: &egui::Context) {
             let mut fonts = egui::FontDefinitions::default();
             fonts
                 .font_data
-                .insert("cjk".to_owned(), egui::FontData::from_owned(bytes));
+                .insert("cjk".to_owned(), document_view::leak_font(bytes));
             #[cfg(target_os = "macos")]
             fonts
                 .families
@@ -10844,10 +11307,11 @@ fn setup_fonts(ctx: &egui::Context) {
                     .or_default()
                     .push("cjk".to_owned());
             }
-            ctx.set_fonts(fonts);
+            document_view::install_base_fonts(ctx, fonts);
             return;
         }
     }
+    document_view::install_base_fonts(ctx, egui::FontDefinitions::default());
 }
 
 /// 視窗左上角與工作列的圖示（從 assets/icon.ico 載入）
@@ -10892,6 +11356,31 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 內文與程式碼兩種字族都要補齊字型，否則會顯示成方框
+    #[cfg(windows)]
+    #[test]
+    fn document_fonts_cover_every_family() {
+        const TEXT: &str = "◦▪─│┌○□★简体한국어ไทย→①";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, TEXT).unwrap();
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        document_view::prepare_fonts(&document::load(&path, None, 0).unwrap());
+        document_view::apply_pending_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        for font in [
+            egui::FontId::proportional(16.0),
+            egui::FontId::monospace(16.0),
+        ] {
+            let lacking: String = TEXT
+                .chars()
+                .filter(|c| !ctx.fonts(|f| f.has_glyph(&font, *c)))
+                .collect();
+            assert_eq!(lacking, "", "{font:?}");
+        }
+    }
 
     fn entry(name: &str, kind: EntryKind, size: u64, modified_secs: u64) -> FileEntry {
         let ext = Path::new(name)
@@ -11101,6 +11590,7 @@ mod tests {
                 gamma: 140,
                 auto_levels: true,
             },
+            document_zoom: Some(130),
             magnifier_zoom: Some(4.0),
             magnifier_size: Some(320.0),
             tree_follow: Some(false),
@@ -11136,6 +11626,7 @@ mod tests {
         assert_eq!(parsed.ui_zoom, Some(1.3));
         assert_eq!(parsed.filter, st.filter);
         assert_eq!(parsed.magnifier_zoom, Some(4.0));
+        assert_eq!(parsed.document_zoom, Some(130));
         assert_eq!(parsed.magnifier_size, Some(320.0));
         assert_eq!(parsed.tree_follow, Some(false));
         assert_eq!(parsed.favorites, st.favorites);
